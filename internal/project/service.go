@@ -37,6 +37,24 @@ var (
 
 type Service struct{ DB *pgxpool.Pool }
 
+// rejectQueuedJobs skips jobs a worker has already locked: the worker locks job then project, so waiting on
+// them here (project already locked) would deadlock. The worker then sees the closed status and rejects the job.
+const rejectQueuedJobs = `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = NOW()
+	WHERE id IN (SELECT id FROM jobs WHERE project_id = $1 AND status = 'queued' FOR UPDATE SKIP LOCKED)`
+
+// maxBudgetUSD is the largest value budget_usd NUMERIC(10,2) can hold.
+const maxBudgetUSD = 99_999_999.99
+
+// hasNUL reports a NUL byte, which PostgreSQL TEXT/JSONB cannot store.
+func hasNUL(ss ...string) bool {
+	for _, s := range ss {
+		if strings.IndexByte(s, 0) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
 type Project struct {
 	ID            uuid.UUID         `json:"id"`
 	Code          string            `json:"code"`
@@ -143,7 +161,7 @@ var codeSafe = regexp.MustCompile(`[^A-Za-z0-9]+`)
 // projects enter the system; the Gate 1 report is produced by the fake Skill 01.
 func (s *Service) Create(ctx context.Context, in CreateInput, now time.Time) (*Project, error) {
 	in.Client, in.Job = strings.TrimSpace(in.Client), strings.TrimSpace(in.Job)
-	if in.Client == "" || in.Job == "" || len(in.Client) > 120 || len(in.Job) > 500 || in.BudgetUSD < 0 {
+	if in.Client == "" || in.Job == "" || len(in.Client) > 120 || len(in.Job) > 500 || in.BudgetUSD < 0 || in.BudgetUSD > maxBudgetUSD || hasNUL(in.Client, in.Job) {
 		return nil, httpx.ErrBadRequest
 	}
 	switch in.Niche {
@@ -211,6 +229,9 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 	action, ok := gate.ParseAction(in.Action)
 	if !ok {
 		return ErrInvalidDecision
+	}
+	if hasNUL(in.Note) {
+		return httpx.ErrBadRequest
 	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -287,7 +308,7 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 		return err
 	}
 	if action == gate.Cancel {
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = NOW() WHERE project_id = $1 AND status = 'queued'`, id); err != nil {
+		if _, err := tx.Exec(ctx, rejectQueuedJobs, id); err != nil {
 			return err
 		}
 	}
@@ -364,6 +385,11 @@ func (s *Service) ClientResponse(ctx context.Context, id uuid.UUID, in ClientRes
 		return nil, httpx.New(http.StatusBadRequest, "INVALID_ANSWER", "Trả lời phải là agree hoặc decline.")
 	}
 	agree := in.Answer == "agree"
+	for _, v := range in.Specs {
+		if hasNUL(v) {
+			return nil, httpx.ErrBadRequest
+		}
+	}
 	footage, ref := strings.TrimSpace(in.FootagePath), strings.TrimSpace(in.ReferencePath)
 	if agree {
 		if footage == "" {
@@ -426,6 +452,9 @@ func (s *Service) ClientResponse(ctx context.Context, id uuid.UUID, in ClientRes
 
 // Cancel closes a project from any state before Done (D3-06).
 func (s *Service) Cancel(ctx context.Context, id uuid.UUID, reason string, who Actor) (*Project, error) {
+	if hasNUL(reason) || len(strings.TrimSpace(reason)) > 500 {
+		return nil, httpx.ErrBadRequest
+	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -450,7 +479,7 @@ func (s *Service) Cancel(ctx context.Context, id uuid.UUID, reason string, who A
 	if _, err := tx.Exec(ctx, `UPDATE projects SET status = 'closed', closed_reason = $2, updated_at = NOW() WHERE id = $1`, id, reason); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = NOW() WHERE project_id = $1 AND status = 'queued'`, id); err != nil {
+	if _, err := tx.Exec(ctx, rejectQueuedJobs, id); err != nil {
 		return nil, err
 	}
 	if err := event(ctx, tx, id, "cancelled", "ceo", fmt.Sprintf("CEO hủy dự án khi đang %s. Chuyển sang Đóng.", gate.Labels[p.Status]),

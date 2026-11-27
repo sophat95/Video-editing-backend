@@ -47,6 +47,30 @@ func (r Runner) RunOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := r.process(ctx, tx, run, jobID, projectID, kind, attempt, payload); err != nil {
+		_ = tx.Rollback(ctx)
+		if ctx.Err() != nil {
+			return false, err
+		}
+		return true, r.fail(ctx, jobID, projectID, kind, err)
+	}
+	return true, nil
+}
+
+// fail marks a job whose transaction broke (DB error, panic) as failed, so one bad job cannot block the
+// queue head forever. It runs outside the rolled-back transaction.
+func (r Runner) fail(ctx context.Context, jobID, projectID uuid.UUID, kind string, cause error) error {
+	r.Log.Error("job failed", "job_id", jobID, "kind", kind, "error", cause)
+	tag, err := r.DB.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1 AND status = 'queued'`, jobID, cause.Error())
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	msg := fmt.Sprintf("Lỗi hệ thống khi chạy %s. Bước này dừng, kết quả trước đó được giữ nguyên.", kind)
+	return project.LogEvent(ctx, r.DB, projectID, "job_error", "worker", msg, map[string]any{"job_id": jobID, "kind": kind, "error": cause.Error()})
+}
+
+func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.Input) (skills.Report, []skills.Usage, error),
+	jobID, projectID uuid.UUID, kind string, attempt int, payload []byte) error {
 	var in skills.Input
 	var status gate.Status
 	var specs []byte
@@ -54,18 +78,18 @@ func (r Runner) RunOnce(ctx context.Context) (bool, error) {
 	var pkg, dir *string
 	if err := tx.QueryRow(ctx, `SELECT code, client, niche, job, budget_usd::float8, status, package, direction, client_specs
 		FROM projects WHERE id = $1 FOR UPDATE`, projectID).Scan(&in.Code, &in.Client, &in.Niche, &in.Job, &budget, &status, &pkg, &dir, &specs); err != nil {
-		return false, err
+		return err
 	}
 	if !gate.JobAllowed(kind, status) {
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'rejected', error = $2, finished_at = NOW() WHERE id = $1`, jobID,
 			fmt.Sprintf("project is %s", status)); err != nil {
-			return false, err
+			return err
 		}
 		msg := fmt.Sprintf("Chặn %s: dự án đang %s, Gate trước chưa duyệt (E2).", kind, gate.Labels[status])
 		if err := project.LogEvent(ctx, tx, projectID, "job_rejected", "worker", msg, map[string]any{"job_id": jobID, "kind": kind}); err != nil {
-			return false, err
+			return err
 		}
-		return true, tx.Commit(ctx)
+		return tx.Commit(ctx)
 	}
 	if budget != nil {
 		in.BudgetUSD = *budget
@@ -85,46 +109,56 @@ func (r Runner) RunOnce(ctx context.Context) (bool, error) {
 	_ = json.Unmarshal(payload, &p)
 	in.ChangeNote = p.ChangeNote
 
-	rep, usage, runErr := run(kind, in)
+	rep, usage, runErr := safeRun(run, kind, in)
 	for _, u := range usage {
 		if _, err := tx.Exec(ctx, `INSERT INTO ai_usage (project_id, job_id, provider, model, step, tokens_in, tokens_out, cost_usd) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			projectID, jobID, u.Provider, u.Model, u.Step, u.TokensIn, u.TokensOut, u.CostUSD); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if runErr != nil { // E7: stop this step, keep earlier results, log it
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1`, jobID, runErr.Error()); err != nil {
-			return false, err
+			return err
 		}
 		msg := fmt.Sprintf("Lỗi API AI khi chạy %s (E7). Bước này dừng, kết quả trước đó được giữ nguyên.", kind)
 		if err := project.LogEvent(ctx, tx, projectID, "ai_error", "worker", msg, map[string]any{"job_id": jobID, "kind": kind, "error": runErr.Error()}); err != nil {
-			return false, err
+			return err
 		}
 		r.Log.Warn("skill failed", "job_id", jobID, "project_code", in.Code, "kind", kind, "error", runErr)
-		return true, tx.Commit(ctx)
+		return tx.Commit(ctx)
 	}
 	g, next := gate.ReportGate(kind, status)
 	body, _ := json.Marshal(rep)
 	if _, err := tx.Exec(ctx, `INSERT INTO gate_reports (project_id, gate, attempt, payload) VALUES ($1,$2,$3,$4)`, projectID, g, attempt, body); err != nil {
-		return false, err
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE projects SET status = $2, updated_at = NOW() WHERE id = $1`, projectID, string(next)); err != nil {
-		return false, err
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'done', started_at = COALESCE(started_at, NOW()), finished_at = NOW() WHERE id = $1`, jobID); err != nil {
-		return false, err
+		return err
 	}
 	msg := fmt.Sprintf("%s xong. Trình Gate %d (lần %d) và dừng chờ CEO.", kind, g, attempt)
 	if err := project.LogEvent(ctx, tx, projectID, "report", "worker", msg, map[string]any{"job_id": jobID, "gate": g, "attempt": attempt}); err != nil {
-		return false, err
+		return err
 	}
 	if rep.Suspicious != "" {
 		if err := project.LogEvent(ctx, tx, projectID, "blocked", "worker", "Chặn lệnh nằm trong nội dung đọc được (E1): "+rep.Suspicious, map[string]any{"job_id": jobID}); err != nil {
-			return false, err
+			return err
 		}
 	}
 	r.Log.Info("skill done", "job_id", jobID, "project_code", in.Code, "kind", kind, "gate", g, "attempt", attempt)
-	return true, tx.Commit(ctx)
+	return tx.Commit(ctx)
+}
+
+// safeRun turns a panicking Skill into an ordinary Skill error (E7) instead of crashing the worker.
+func safeRun(run func(string, skills.Input) (skills.Report, []skills.Usage, error), kind string, in skills.Input) (rep skills.Report, u []skills.Usage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("skill panic: %v", p)
+		}
+	}()
+	return run(kind, in)
 }
 
 // Drain runs jobs until the queue is empty.

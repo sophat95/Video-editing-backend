@@ -1,6 +1,8 @@
 package project
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -74,7 +76,11 @@ func (h Handler) Get(c *gin.Context) {
 			return
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"project": p, "report": rep, "allowed_actions": gate.Allowed[p.OpenGate]})
+	actions := gate.Allowed[p.OpenGate]
+	if actions == nil {
+		actions = []gate.Action{}
+	}
+	c.JSON(http.StatusOK, gin.H{"project": p, "report": rep, "allowed_actions": actions})
 }
 
 func (h Handler) Report(c *gin.Context) {
@@ -152,7 +158,10 @@ func (h Handler) Cancel(c *gin.Context) {
 	var in struct {
 		Reason string `json:"reason"`
 	}
-	_ = c.ShouldBindJSON(&in)
+	if err := c.ShouldBindJSON(&in); err != nil && !errors.Is(err, io.EOF) { // the body is optional, a malformed one is not
+		httpx.Abort(c, httpx.ErrBadRequest)
+		return
+	}
 	p, err := h.Svc.Cancel(c.Request.Context(), id, in.Reason, actor(c))
 	if err != nil {
 		httpx.Abort(c, err)

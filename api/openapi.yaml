@@ -1,0 +1,306 @@
+openapi: 3.0.3
+info:
+  title: Creative Agency OS API
+  version: 0.2.0
+  description: |
+    API cho bản web của Creative Agency OS. Đợt 1-2: health + xác thực CEO.
+
+    **Cách xác thực trong Swagger**
+    1. `POST /api/v1/auth/login` với email + mật khẩu → nhận `mfa_token` (tài khoản đã bật 2FA).
+    2. `POST /api/v1/auth/mfa/verify` với `mfa_token` + mã TOTP 6 số (hoặc mã khôi phục) → nhận `access_token`.
+    3. Bấm **Authorize**, dán `access_token` (không cần chữ "Bearer").
+    Refresh token nằm trong cookie HttpOnly `rt` (dev) / `__Secure-rt` (production), path `/api/v1/auth`.
+
+    Không có endpoint đăng ký: tài khoản CEO chỉ tạo bằng `cmd/admin`.
+servers:
+  - url: /
+tags:
+  - name: health
+  - name: auth
+paths:
+  /api/v1/health:
+    get:
+      tags: [health]
+      summary: Kiểm tra DB, Redis, S3
+      responses:
+        '200':
+          description: Mọi thành phần ok
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503':
+          description: Ít nhất một thành phần lỗi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Đăng nhập bước 1 (email + mật khẩu)
+      description: |
+        Tài khoản đã bật 2FA → trả `mfa_required: true` + `mfa_token` (hạn 5 phút), chưa cấp token.
+        Tài khoản chưa bật 2FA → cấp phiên giới hạn (`mfa: false`), chỉ dùng được để bật 2FA.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Bước tiếp theo
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/MFAChallenge'
+                  - $ref: '#/components/schemas/LoginTokens'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '423': { $ref: '#/components/responses/Locked' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/v1/auth/mfa/verify:
+    post:
+      tags: [auth]
+      summary: Đăng nhập bước 2 (TOTP hoặc mã khôi phục)
+      description: Sai 5 lần trong 15 phút → 429.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfa_token, code]
+              properties:
+                mfa_token: { type: string }
+                code: { type: string, example: '123456', description: 'TOTP 6 số hoặc mã khôi phục dạng XXXX-XXXX' }
+      responses:
+        '200':
+          description: Đăng nhập xong; refresh token đặt trong cookie
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tokens' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/v1/auth/renew:
+    post:
+      tags: [auth]
+      summary: Đổi refresh token lấy access token mới (xoay vòng)
+      description: |
+        Web gửi cookie tự động. Client native gửi header `X-Client-Type: native` và `refresh_token` trong body.
+        Dùng lại refresh token đã xoay vòng → 401 `REUSE_DETECTED` và mọi phiên bị thu hồi.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: Token mới
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tokens' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Đăng xuất thiết bị này
+      security: [{ bearer: [] }]
+      responses:
+        '204': { description: Đã đăng xuất }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/auth/logout-all:
+    post:
+      tags: [auth]
+      summary: Đăng xuất mọi thiết bị
+      security: [{ bearer: [] }]
+      responses:
+        '204': { description: Đã thu hồi mọi phiên }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      summary: Thông tin phiên hiện tại
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Người dùng
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/auth/mfa/setup:
+    post:
+      tags: [auth]
+      summary: Tạo secret TOTP + mã QR (chưa bật)
+      description: Cần phiên mới đăng nhập dưới 15 phút.
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Secret và QR
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MFASetup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/auth/mfa/enable:
+    post:
+      tags: [auth]
+      summary: Xác nhận mã TOTP đầu tiên, bật 2FA, nhận mã khôi phục
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: '123456' }
+      responses:
+        '200':
+          description: 2FA đã bật; phiên được nâng lên `mfa=true`
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Tokens'
+                  - type: object
+                    required: [recovery_codes]
+                    properties:
+                      recovery_codes:
+                        type: array
+                        items: { type: string, example: 8F3K-2Q9D }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/auth/sessions:
+    get:
+      tags: [auth]
+      summary: Các phiên đang hoạt động
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Danh sách phiên
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Unauthorized:
+      description: 'INVALID_CREDENTIALS, TOKEN_EXPIRED, TOKEN_INVALID, REUSE_DETECTED, INVALID_MFA_CODE, REAUTH_REQUIRED'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    MFASetupRequired:
+      description: MFA_SETUP_REQUIRED (phiên chưa qua TOTP)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Conflict:
+      description: MFA_ALREADY_ENABLED, MFA_NOT_SETUP
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Locked:
+      description: LOCKED_OUT (sai mật khẩu 5 lần, khóa 15 phút)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    RateLimited:
+      description: RATE_LIMITED, có header Retry-After
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+  schemas:
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: INVALID_CREDENTIALS }
+            message: { type: string }
+            retry_after_seconds: { type: integer }
+    Health:
+      type: object
+      required: [status, checks, time]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        checks:
+          type: object
+          required: [db, redis, s3]
+          properties:
+            db: { type: string, enum: [ok, error] }
+            redis: { type: string, enum: [ok, error] }
+            s3: { type: string, enum: [ok, error] }
+        time: { type: string, format: date-time }
+    MFAChallenge:
+      type: object
+      required: [mfa_required, mfa_token]
+      properties:
+        mfa_required: { type: boolean, enum: [true] }
+        mfa_token: { type: string }
+    Tokens:
+      type: object
+      required: [access_token, token_type, expires_at, mfa]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, enum: [Bearer] }
+        expires_at: { type: string, format: date-time }
+        mfa: { type: boolean, description: 'Phiên đã qua TOTP' }
+        refresh_token: { type: string, description: 'Chỉ trả cho client native' }
+    LoginTokens:
+      allOf:
+        - $ref: '#/components/schemas/Tokens'
+        - type: object
+          required: [mfa_required, mfa_setup_required]
+          properties:
+            mfa_required: { type: boolean, enum: [false] }
+            mfa_setup_required: { type: boolean, enum: [true] }
+    Me:
+      type: object
+      required: [id, email, role, mfa_enabled, session_mfa, auth_time]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        role: { type: string, enum: [owner] }
+        mfa_enabled: { type: boolean }
+        session_mfa: { type: boolean }
+        auth_time: { type: string, format: date-time }
+    MFASetup:
+      type: object
+      required: [secret, otpauth_url, qr_png_base64]
+      properties:
+        secret: { type: string }
+        otpauth_url: { type: string }
+        qr_png_base64: { type: string }
+    Session:
+      type: object
+      required: [id, user_agent, ip, created_at, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_agent: { type: string }
+        ip: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }

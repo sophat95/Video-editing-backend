@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>API · Creative Agency OS</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css" />
+  <style>body{margin:0;background:#fff}</style>
+</head>
+<body>
+  <div id="swagger"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js" crossorigin></script>
+  <script>
+    window.ui = SwaggerUIBundle({
+      url: '/api/openapi.yaml',
+      dom_id: '#swagger',
+      deepLinking: true,
+      persistAuthorization: false,
+      withCredentials: true,
+      tryItOutEnabled: true
+    });
+  </script>
+</body>
+</html>

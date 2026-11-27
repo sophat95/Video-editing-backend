@@ -1,0 +1,54 @@
+// Package server wires the Gin router so cmd/api and the integration tests use the same chain.
+package server
+
+import (
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/sophat95/Video-editing-backend/api"
+	"github.com/sophat95/Video-editing-backend/internal/auth"
+	"github.com/sophat95/Video-editing-backend/internal/health"
+	"github.com/sophat95/Video-editing-backend/internal/platform/config"
+	mw "github.com/sophat95/Video-editing-backend/internal/platform/middleware"
+	"github.com/sophat95/Video-editing-backend/internal/storage"
+)
+
+type Deps struct {
+	Cfg   config.Config
+	Log   *slog.Logger
+	DB    *pgxpool.Pool
+	Redis *redis.Client
+	S3    *storage.Client
+}
+
+func NewAuthService(d Deps) *auth.Service {
+	return &auth.Service{Repo: auth.Repo{DB: d.DB}, Redis: d.Redis, Log: d.Log, EncKey: d.Cfg.TOTPEncKey, RefreshTTL: d.Cfg.RefreshExpires,
+		Signer: auth.Signer{Secret: d.Cfg.JWTSecret, Issuer: d.Cfg.AppURL, TTL: d.Cfg.JWTExpiresIn}}
+}
+
+func Router(d Deps) *gin.Engine {
+	if d.Cfg.IsProduction() {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	r := gin.New()
+	_ = r.SetTrustedProxies([]string{"127.0.0.1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"})
+	r.Use(mw.RequestID(), mw.Recover(d.Log), mw.Logger(d.Log), mw.SecurityHeaders(d.Cfg.IsProduction()), mw.CORS(d.Cfg.CORSOrigins))
+
+	// Health stays outside the per-IP limit (probes must never get 429); it caches its result instead.
+	hh := &health.Handler{DB: d.DB, Redis: d.Redis, S3: d.S3}
+	r.GET("/api/v1/health", hh.Get)
+
+	v1 := r.Group("/api/v1", mw.RateLimit(d.Redis, "api", 600, time.Minute))
+	auth.Handler{Svc: NewAuthService(d), Production: d.Cfg.IsProduction()}.Routes(v1, mw.RateLimit(d.Redis, "auth", 60, time.Minute))
+	if d.Cfg.SwaggerEnabled {
+		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
+		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })
+	}
+	r.NoRoute(mw.NotFound)
+	return r
+}

@@ -1,4 +1,4 @@
-// Command worker runs background jobs. Wave 1 only proves connectivity and writes a heartbeat;
+// Command worker runs background jobs: Skill jobs from the outbox table (fake Skills in wave 3) and a heartbeat;
 // lead scans, AI calls and payment reconciliation are added in later waves (architecture §11).
 package main
 
@@ -10,13 +10,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sophat95/Video-editing-backend/internal/jobs"
 	"github.com/sophat95/Video-editing-backend/internal/platform/cache"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	"github.com/sophat95/Video-editing-backend/internal/platform/db"
 	"github.com/sophat95/Video-editing-backend/internal/platform/logger"
 )
 
-const heartbeatEvery = 30 * time.Second
+const (
+	heartbeatEvery = 30 * time.Second
+	pollEvery      = 2 * time.Second // outbox poll; jobs are short until real Skills arrive
+)
 
 func main() {
 	cfg, err := config.Load()
@@ -40,15 +44,23 @@ func main() {
 	}
 	defer rdb.Close()
 	log.Info("worker started")
-	t := time.NewTicker(heartbeatEvery)
-	defer t.Stop()
+	runner := jobs.Runner{DB: pool, Log: log}
+	poll := time.NewTicker(pollEvery)
+	defer poll.Stop()
+	beat := time.NewTicker(heartbeatEvery)
+	defer beat.Stop()
+	rdb.Set(ctx, cache.Prefix+"worker:heartbeat", time.Now().UTC().Format(time.RFC3339), 3*heartbeatEvery)
 	for {
-		rdb.Set(ctx, cache.Prefix+"worker:heartbeat", time.Now().UTC().Format(time.RFC3339), 3*heartbeatEvery)
 		select {
 		case <-ctx.Done():
 			log.Info("worker stopped")
 			return
-		case <-t.C:
+		case <-beat.C:
+			rdb.Set(ctx, cache.Prefix+"worker:heartbeat", time.Now().UTC().Format(time.RFC3339), 3*heartbeatEvery)
+		case <-poll.C:
+			if n, err := runner.Drain(ctx); err != nil {
+				log.Error("jobs", "error", err, "processed", n)
+			}
 		}
 	}
 }

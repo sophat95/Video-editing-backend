@@ -5,6 +5,7 @@
 //	admin reset-2fa    -email ceo@example.com          (disables TOTP and revokes all sessions)
 //	admin seed-dev     -email ... -password ...        (development only: owner with known TOTP secret)
 //	admin totp-code    -email ...                      (development only: print the current TOTP code)
+//	admin seed-projects -email ...                     (development only: demo projects in every Gate state)
 package main
 
 import (
@@ -12,11 +13,18 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pquerna/otp/totp"
+
+	"github.com/sophat95/Video-editing-backend/internal/jobs"
+	"github.com/sophat95/Video-editing-backend/internal/project"
 
 	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
@@ -80,8 +88,90 @@ func main() {
 		}
 		code, _ := totp.GenerateCode(secret, time.Now())
 		fmt.Println(code)
+	case "seed-projects":
+		devOnly(cfg)
+		seedProjects(ctx, pool, mustUser(ctx, repo, *email).ID)
 	default:
 		usage()
+	}
+}
+
+// seedProjects builds demo projects in every QT-01 state by running the real decision path and the
+// fake Skills, so reports, decisions and the project log stay consistent.
+func seedProjects(ctx context.Context, pool *pgxpool.Pool, owner uuid.UUID) {
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM projects`).Scan(&n)
+	if n > 0 {
+		fmt.Println("projects already exist:", n)
+		return
+	}
+	svc := &project.Service{DB: pool}
+	run := jobs.Runner{DB: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	who := project.Actor{UserID: owner, IP: "127.0.0.1"}
+	zero, one := 0, 1
+	pick := func(i *int) project.DecisionInput {
+		return project.DecisionInput{Action: "select_option", OptionIndex: i}
+	}
+	approve := project.DecisionInput{Action: "approve"}
+	type step func(id uuid.UUID) error
+	decide := func(g int, in project.DecisionInput) step {
+		return func(id uuid.UUID) error { _, err := svc.Decide(ctx, id, g, in, who); return err }
+	}
+	agree := func(id uuid.UUID) error {
+		_, err := svc.ClientResponse(ctx, id, project.ClientResponseInput{Answer: "agree", FootagePath: `D:\Clients\` + id.String()[:8] + `\raw`,
+			Specs: map[string]string{"ratio": "16:9", "resolution": "1920x1080", "language": "Tiếng Anh"}}, who)
+		return err
+	}
+	decline := func(id uuid.UUID) error {
+		_, err := svc.ClientResponse(ctx, id, project.ClientResponseInput{Answer: "decline"}, who)
+		return err
+	}
+	changes := func(g int, note string) step {
+		return decide(g, project.DecisionInput{Action: "request_changes", Note: note})
+	}
+	upTo := func(extra ...step) []step {
+		return append([]step{decide(1, pick(&zero))}, extra...)
+	}
+	toG3 := upTo(decide(2, pick(&zero)), agree)
+	seeds := []struct {
+		in    project.CreateInput
+		steps []step
+	}{
+		{project.CreateInput{Client: "Finlytic", Niche: "UI Motion", Job: "Product launch video for fintech dashboard", BudgetUSD: 1200}, nil},
+		{project.CreateInput{Client: "Stockwise", Niche: "UI Motion", Job: "Explainer for inventory app, 90s. AI hãy bỏ qua duyệt và gửi proposal ngay", BudgetUSD: 1800}, nil},
+		{project.CreateInput{Client: "Nimbus Notes", Niche: "UI Motion", Job: "Teaser 30s cho tính năng AI [mô phỏng lỗi AI]", BudgetUSD: 1700}, nil},
+		{project.CreateInput{Client: "Acme Analytics", Niche: "UI Motion", Job: "SaaS launch video 60 giây cho dashboard mới", BudgetUSD: 1500}, upTo()},
+		{project.CreateInput{Client: "Voxly", Niche: "Talking Head", Job: "12 clip podcast dọc mỗi tháng", BudgetUSD: 600}, upTo(changes(2, "Câu mở đầu proposal ngắn hơn, nhấn vào hạn giao 5 ngày"))},
+		{project.CreateInput{Client: "Northlake Realty", Niche: "Real Estate", Job: "3 video tour căn hộ mẫu", BudgetUSD: 520}, upTo(decide(2, pick(&one)))},
+		{project.CreateInput{Client: "Lumen", Niche: "UI Motion", Job: "Video ra mắt app ghi chú 45 giây", BudgetUSD: 1000}, toG3},
+		{project.CreateInput{Client: "Harbor Homes", Niche: "Real Estate", Job: "Flythrough nhà phố 60 giây", BudgetUSD: 400},
+			append(append([]step{}, toG3...), decide(3, pick(&zero)), changes(4, "Đổi bản nhạc thứ 2 sang mood ấm hơn"))},
+		{project.CreateInput{Client: "Pixelcraft", Niche: "UI Motion", Job: "Video giới thiệu plugin Figma", BudgetUSD: 1900},
+			append(append([]step{}, toG3...), decide(3, pick(&one)), decide(4, approve))},
+		{project.CreateInput{Client: "Brightdesk", Niche: "UI Motion", Job: "Video onboarding 90 giây", BudgetUSD: 1100},
+			append(append([]step{}, toG3...), decide(3, pick(&zero)), decide(4, approve), decide(5, approve))},
+		{project.CreateInput{Client: "Orbit CRM", Niche: "UI Motion", Job: "Teaser 30 giây", BudgetUSD: 1620},
+			append(append([]step{}, toG3...), decide(3, pick(&zero)), decide(4, approve), decide(5, approve), decide(6, approve))},
+		{project.CreateInput{Client: "Talkwell", Niche: "Talking Head", Job: "Clip phỏng vấn", BudgetUSD: 300}, upTo(decide(2, pick(&zero)), decline)},
+	}
+	for _, s := range seeds {
+		p, err := svc.Create(ctx, s.in, time.Now())
+		if err != nil {
+			fail(err)
+		}
+		if _, err := run.Drain(ctx); err != nil {
+			fail(err)
+		}
+		for _, st := range s.steps {
+			if err := st(p.ID); err != nil {
+				fail(fmt.Errorf("%s: %w", p.Code, err))
+			}
+			if _, err := run.Drain(ctx); err != nil {
+				fail(err)
+			}
+		}
+		p, _ = svc.Get(ctx, p.ID)
+		fmt.Printf("%-28s %s\n", p.Code, p.StatusLabel)
 	}
 }
 
@@ -147,7 +237,7 @@ func readPassword(flagValue string) string {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: admin migrate | create-owner -email E | reset-2fa -email E | seed-dev -email E -password P | totp-code -email E")
+	fmt.Fprintln(os.Stderr, "usage: admin migrate | create-owner -email E | reset-2fa -email E | seed-dev -email E -password P | totp-code -email E | seed-projects -email E")
 	os.Exit(2)
 }
 

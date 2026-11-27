@@ -425,6 +425,48 @@ func (s *Service) EnableMFA(ctx context.Context, c *Claims, code, refresh string
 	return codes, pair, nil
 }
 
+// Reauth re-checks the second factor on a live MFA session and issues tokens with a fresh auth_time.
+// It shares the 5-failures/15-minutes counter with login so it cannot be used to brute-force TOTP.
+func (s *Service) Reauth(ctx context.Context, c *Claims, code, refresh string, m Meta) (*TokenPair, error) {
+	uid, _ := uuid.Parse(c.Subject)
+	attempts := key("attempts", "mfa", uid.String())
+	if n, _ := s.Redis.Get(ctx, attempts).Int64(); n >= maxMFAFailures {
+		ttl, _ := s.Redis.TTL(ctx, attempts).Result()
+		return nil, httpx.RateLimited(int(ttl.Seconds()) + 1)
+	}
+	u, err := s.Repo.UserByID(ctx, uid)
+	if err != nil || u == nil || !u.TOTPEnabled || u.TOTPSecretEnc == nil {
+		return nil, httpx.ErrTokenInvalid
+	}
+	ok, method, err := s.checkSecondFactor(ctx, u, code)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		n, ttl, _ := s.counter(ctx, attempts, mfaWindow)
+		s.audit(ctx, "mfa.failed", &u.ID, m, map[string]any{"stage": "reauth", "attempt": n})
+		if n >= maxMFAFailures {
+			return nil, httpx.RateLimited(int(ttl.Seconds()) + 1)
+		}
+		return nil, httpx.ErrMFACode
+	}
+	s.Redis.Del(ctx, attempts)
+	family := uuid.New()
+	if refresh != "" {
+		if t, err := s.Repo.RefreshByHash(ctx, SHA256Hex(refresh)); err == nil && t != nil && t.UserID == u.ID {
+			family = t.FamilyID
+			_ = s.Repo.DeleteFamily(ctx, t.FamilyID)
+		}
+	}
+	_ = s.Redis.Set(ctx, key("revoked_jti", c.ID), 1, time.Until(c.ExpiresAt.Time)+time.Minute).Err()
+	pair, err := s.issue(ctx, u, family, s.now(), true, m)
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, "session.reauth", &u.ID, m, map[string]any{"method": method})
+	return pair, nil
+}
+
 func (s *Service) Sessions(ctx context.Context, c *Claims) ([]Session, error) {
 	uid, _ := uuid.Parse(c.Subject)
 	return s.Repo.ActiveSessions(ctx, uid)

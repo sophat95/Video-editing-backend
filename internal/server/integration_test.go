@@ -37,7 +37,10 @@ type env struct {
 	d   Deps
 }
 
-func setup(t *testing.T) *env {
+func setup(t *testing.T) *env { return setupWith(t, nil) }
+
+// setupWith lets a test adjust the dependencies (e.g. lead sources) before the router is built.
+func setupWith(t *testing.T, adjust func(*Deps)) *env {
 	t.Helper()
 	dbURL, redisURL := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_REDIS_URL")
 	if dbURL == "" || redisURL == "" {
@@ -62,6 +65,9 @@ func setup(t *testing.T) *env {
 	cfg := config.Config{AppEnv: "development", AppURL: "http://test", JWTSecret: []byte(strings.Repeat("k", 32)),
 		JWTExpiresIn: 15 * time.Minute, RefreshExpires: 24 * time.Hour, TOTPEncKey: bytes.Repeat([]byte{7}, 32)}
 	d := Deps{Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: pool, Redis: rdb}
+	if adjust != nil {
+		adjust(&d)
+	}
 	srv := httptest.NewServer(Router(d))
 	t.Cleanup(func() { srv.Close(); rdb.Close(); pool.Close() })
 	if _, err := NewAuthService(d).CreateOwner(ctx, ownerEmail, ownerPass); err != nil {

@@ -32,6 +32,26 @@ type Config struct {
 	S3BucketProduct string
 	S3ForcePath     bool
 	S3PresignTTL    time.Duration
+
+	// Skill 01 (QT-02). Sources: fixture (dev/test data), reddit, freelancer.
+	LeadScanCron      string
+	LeadSources       []string
+	LeadFixtureFail   []string
+	RedditClientID    string
+	RedditSecret      string
+	RedditSubreddits  []string
+	FreelancerToken   string
+	FreelancerQueries []string
+}
+
+func list(key, def string) []string {
+	out := []string{}
+	for _, v := range strings.Split(env(key, def), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (c Config) IsProduction() bool { return c.AppEnv == "production" }
@@ -70,7 +90,20 @@ func Load() (Config, error) {
 		S3Bucket:        env("S3_BUCKET_ARTIFACTS", "artifacts"),
 		S3BucketProduct: env("S3_BUCKET_PRODUCTS", "products"),
 		S3ForcePath:     env("S3_FORCE_PATH_STYLE", "true") == "true",
+		LeadScanCron:    os.Getenv("LEAD_SCAN_CRON"),
+		LeadFixtureFail: list("LEAD_FIXTURE_FAIL", ""),
+		RedditClientID:  os.Getenv("REDDIT_CLIENT_ID"),
+		RedditSecret:    os.Getenv("REDDIT_CLIENT_SECRET"),
+		FreelancerToken: os.Getenv("FREELANCER_OAUTH_TOKEN"),
+		// Q-03 (Freelancer keywords per niche) is open: one query per niche until the CEO lists them.
+		RedditSubreddits:  list("REDDIT_SUBREDDITS", "forhire,VideoEditing,motiongraphics"),
+		FreelancerQueries: list("FREELANCER_QUERIES", "motion graphics,blender 3d animation,real estate video,talking head video editing"),
 	}
+	defSources := "fixture"
+	if c.IsProduction() {
+		defSources = "freelancer,reddit"
+	}
+	c.LeadSources = list("LEAD_SOURCES", defSources)
 	for _, o := range strings.Split(env("CORS_ORIGINS", ""), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			c.CORSOrigins = append(c.CORSOrigins, o)
@@ -87,6 +120,14 @@ func Load() (Config, error) {
 		return c, err
 	}
 	var errs []error
+	for _, src := range c.LeadSources {
+		if src != "fixture" && src != "reddit" && src != "freelancer" {
+			errs = append(errs, fmt.Errorf("LEAD_SOURCES: unknown source %q", src))
+		}
+		if src == "fixture" && c.IsProduction() {
+			errs = append(errs, errors.New("LEAD_SOURCES: fixture is not allowed in production"))
+		}
+	}
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}

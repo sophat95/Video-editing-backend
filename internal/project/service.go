@@ -169,24 +169,14 @@ func (s *Service) Create(ctx context.Context, in CreateInput, now time.Time) (*P
 	default:
 		return nil, httpx.ErrBadRequest
 	}
-	base := fmt.Sprintf("%s_%s", now.Format("2006-01"), strings.Trim(codeSafe.ReplaceAllString(in.Client, "_"), "_"))
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var id uuid.UUID
-	code := base
-	for i := 2; ; i++ {
-		err = tx.QueryRow(ctx, `INSERT INTO projects (code, client, niche, job, budget_usd) VALUES ($1,$2,$3,$4,NULLIF($5::numeric,0))
-			ON CONFLICT (code) DO NOTHING RETURNING id`, code, in.Client, in.Niche, in.Job, in.BudgetUSD).Scan(&id)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, pgx.ErrNoRows) || i > 50 {
-			return nil, err
-		}
-		code = fmt.Sprintf("%s_%d", base, i)
+	id, err := insertProject(ctx, tx, in, gate.G1, now)
+	if err != nil {
+		return nil, err
 	}
 	if err := event(ctx, tx, id, "created", "ceo", "Tạo hồ sơ dự án. Xếp Skill 01 để trình Gate 1.", nil); err != nil {
 		return nil, err
@@ -198,6 +188,81 @@ func (s *Service) Create(ctx context.Context, in CreateInput, now time.Time) (*P
 		return nil, err
 	}
 	return s.Get(ctx, id)
+}
+
+// insertProject picks a free code YYYY-MM_Client(_N) and inserts the project at status st.
+func insertProject(ctx context.Context, tx pgx.Tx, in CreateInput, st gate.Status, now time.Time) (uuid.UUID, error) {
+	client := strings.Trim(codeSafe.ReplaceAllString(in.Client, "_"), "_")
+	if client == "" {
+		client = "Client"
+	}
+	base := fmt.Sprintf("%s_%s", now.Format("2006-01"), client)
+	var id uuid.UUID
+	code := base
+	for i := 2; ; i++ {
+		err := tx.QueryRow(ctx, `INSERT INTO projects (code, client, niche, job, budget_usd, status) VALUES ($1,$2,$3,$4,NULLIF($5::numeric,0),$6)
+			ON CONFLICT (code) DO NOTHING RETURNING id`, code, in.Client, in.Niche, in.Job, in.BudgetUSD, string(st)).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) || i > 50 {
+			return uuid.Nil, err
+		}
+		code = fmt.Sprintf("%s_%d", base, i)
+	}
+}
+
+// FromLead is a project opened by a Gate 1 decision on a lead scan (wave 4).
+type FromLead struct {
+	CreateInput
+	Report      json.RawMessage // the scan's Gate 1 report, kept as the project's Gate 1 history
+	OptionIndex int
+	LeadRef     string // "Reddit · t3_abc" for the log
+	ScanID      uuid.UUID
+}
+
+// CreateFromLead runs inside the caller's transaction: the project starts at "Chờ Gate 2" with its Gate 1
+// report and decision already recorded (append-only, like any Gate), and Skill 02 queued (D4-06, BR-04).
+func CreateFromLead(ctx context.Context, tx pgx.Tx, in FromLead, who Actor, now time.Time) (uuid.UUID, error) {
+	out, err := gate.Decide(gate.G1, 1, gate.SelectOption)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if len(in.Job) > 500 {
+		in.Job = string([]rune(in.Job)[:400])
+	}
+	if len(in.Client) > 120 {
+		in.Client = string([]rune(in.Client)[:100])
+	}
+	if in.BudgetUSD < 0 || in.BudgetUSD > maxBudgetUSD {
+		in.BudgetUSD = 0
+	}
+	id, err := insertProject(ctx, tx, in.CreateInput, out.Next, now)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var reportID uuid.UUID
+	if err := tx.QueryRow(ctx, `INSERT INTO gate_reports (project_id, gate, attempt, payload, decided_at) VALUES ($1, 1, 1, $2, NOW()) RETURNING id`,
+		id, []byte(in.Report)).Scan(&reportID); err != nil {
+		return uuid.Nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO gate_decisions (report_id, project_id, gate, action, option_index, user_id, ip) VALUES ($1,$2,1,'select_option',$3,$4,$5)`,
+		reportID, id, in.OptionIndex, who.UserID, ipOrNil(who.IP)); err != nil {
+		return uuid.Nil, err
+	}
+	if err := event(ctx, tx, id, "created", "ceo", fmt.Sprintf("Tạo hồ sơ dự án từ lead %s (lần quét %s).", in.LeadRef, in.ScanID.String()[:8]),
+		map[string]any{"scan_id": in.ScanID, "lead": in.LeadRef}); err != nil {
+		return uuid.Nil, err
+	}
+	opt := in.OptionIndex
+	if err := event(ctx, tx, id, "decision", "ceo", decisionMessage(1, gate.SelectOption, &opt, "", out), map[string]any{
+		"gate": 1, "action": gate.SelectOption, "option_index": opt, "attempt": 1, "ip": who.IP, "next_status": out.Next, "job": out.Job}); err != nil {
+		return uuid.Nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO jobs (project_id, kind) VALUES ($1, $2)`, id, out.Job); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
 }
 
 type Actor struct {

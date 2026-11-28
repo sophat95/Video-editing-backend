@@ -47,6 +47,10 @@ func (r Runner) RunOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// clock_timestamp, not NOW(): NOW() is the transaction start, so every mark in this tx would be equal.
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET started_at = clock_timestamp() WHERE id = $1`, jobID); err != nil {
+		return false, err
+	}
 	if err := r.process(ctx, tx, run, jobID, projectID, kind, attempt, payload); err != nil {
 		_ = tx.Rollback(ctx)
 		if ctx.Err() != nil {
@@ -61,7 +65,7 @@ func (r Runner) RunOnce(ctx context.Context) (bool, error) {
 // queue head forever. It runs outside the rolled-back transaction.
 func (r Runner) fail(ctx context.Context, jobID, projectID uuid.UUID, kind string, cause error) error {
 	r.Log.Error("job failed", "job_id", jobID, "kind", kind, "error", cause)
-	tag, err := r.DB.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1 AND status = 'queued'`, jobID, cause.Error())
+	tag, err := r.DB.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = clock_timestamp() WHERE id = $1 AND status = 'queued'`, jobID, cause.Error())
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
@@ -81,7 +85,7 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 		return err
 	}
 	if !gate.JobAllowed(kind, status) {
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'rejected', error = $2, finished_at = NOW() WHERE id = $1`, jobID,
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'rejected', error = $2, finished_at = clock_timestamp() WHERE id = $1`, jobID,
 			fmt.Sprintf("project is %s", status)); err != nil {
 			return err
 		}
@@ -117,7 +121,7 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 		}
 	}
 	if runErr != nil { // E7: stop this step, keep earlier results, log it
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1`, jobID, runErr.Error()); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = clock_timestamp() WHERE id = $1`, jobID, runErr.Error()); err != nil {
 			return err
 		}
 		msg := fmt.Sprintf("Lỗi API AI khi chạy %s (E7). Bước này dừng, kết quả trước đó được giữ nguyên.", kind)
@@ -135,7 +139,7 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 	if _, err := tx.Exec(ctx, `UPDATE projects SET status = $2, updated_at = NOW() WHERE id = $1`, projectID, string(next)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'done', started_at = COALESCE(started_at, NOW()), finished_at = NOW() WHERE id = $1`, jobID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'done', started_at = COALESCE(started_at, clock_timestamp()), finished_at = clock_timestamp() WHERE id = $1`, jobID); err != nil {
 		return err
 	}
 	msg := fmt.Sprintf("%s xong. Trình Gate %d (lần %d) và dừng chờ CEO.", kind, g, attempt)

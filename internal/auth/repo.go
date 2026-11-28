@@ -67,6 +67,11 @@ func (r Repo) RecordFailedLogin(ctx context.Context, id uuid.UUID, lockAfter int
 	return err
 }
 
+func (r Repo) ResetFailedLogins(ctx context.Context, id uuid.UUID) error {
+	_, err := r.DB.Exec(ctx, `UPDATE users SET failed_logins = 0, locked_until = NULL, updated_at = NOW() WHERE id = $1`, id)
+	return err
+}
+
 func (r Repo) RecordLogin(ctx context.Context, id uuid.UUID) error {
 	_, err := r.DB.Exec(ctx, `UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW() WHERE id = $1`, id)
 	return err
@@ -158,6 +163,16 @@ func (r Repo) RefreshByHash(ctx context.Context, hash string) (*RefreshToken, er
 func (r Repo) ConsumeRefresh(ctx context.Context, id uuid.UUID) (bool, error) {
 	tag, err := r.DB.Exec(ctx, `UPDATE refresh_tokens SET used = true, used_at = NOW() WHERE id = $1 AND used = false`, id)
 	return tag.RowsAffected() == 1, err
+}
+
+// FamilyJTIs lists access-token ids issued in a family since `since` (each refresh row stores the jti of
+// the access token issued with it), so logout can revoke every still-live access token, not only the last.
+func (r Repo) FamilyJTIs(ctx context.Context, family uuid.UUID, since time.Time) ([]uuid.UUID, error) {
+	rows, err := r.DB.Query(ctx, `SELECT jti FROM refresh_tokens WHERE family_id = $1 AND created_at >= $2`, family, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
 func (r Repo) DeleteFamily(ctx context.Context, family uuid.UUID) error {

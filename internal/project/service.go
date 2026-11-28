@@ -39,7 +39,7 @@ type Service struct{ DB *pgxpool.Pool }
 
 // rejectQueuedJobs skips jobs a worker has already locked: the worker locks job then project, so waiting on
 // them here (project already locked) would deadlock. The worker then sees the closed status and rejects the job.
-const rejectQueuedJobs = `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = NOW()
+const rejectQueuedJobs = `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = clock_timestamp()
 	WHERE id IN (SELECT id FROM jobs WHERE project_id = $1 AND status = 'queued' FOR UPDATE SKIP LOCKED)`
 
 // maxBudgetUSD is the largest value budget_usd NUMERIC(10,2) can hold.
@@ -178,7 +178,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput, now time.Time) (*P
 	var id uuid.UUID
 	code := base
 	for i := 2; ; i++ {
-		err = tx.QueryRow(ctx, `INSERT INTO projects (code, client, niche, job, budget_usd) VALUES ($1,$2,$3,$4,NULLIF($5,0))
+		err = tx.QueryRow(ctx, `INSERT INTO projects (code, client, niche, job, budget_usd) VALUES ($1,$2,$3,$4,NULLIF($5::numeric,0))
 			ON CONFLICT (code) DO NOTHING RETURNING id`, code, in.Client, in.Niche, in.Job, in.BudgetUSD).Scan(&id)
 		if err == nil {
 			break

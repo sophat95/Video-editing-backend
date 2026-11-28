@@ -483,3 +483,15 @@ func (s *Service) CreateOwner(ctx context.Context, email, password string) (uuid
 	}
 	return s.Repo.CreateOwner(ctx, strings.TrimSpace(email), h)
 }
+
+// ResetPassword is used only by cmd/admin reset-password (blocked in production).
+func (s *Service) ResetPassword(ctx context.Context, id uuid.UUID, password string) error {
+	if len(password) < 12 {
+		return fmt.Errorf("password must be at least 12 characters")
+	}
+	h, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	return s.Repo.SetPassword(ctx, id, h)
+}

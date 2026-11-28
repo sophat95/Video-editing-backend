@@ -73,6 +73,14 @@ func main() {
 		}
 		_ = repo.Audit(ctx, "mfa.disabled", &u.ID, "", "cmd/admin", map[string]any{"by": "cmd/admin reset-2fa"})
 		fmt.Println("2FA disabled and all sessions revoked for", u.Email)
+	case "reset-password":
+		devOnly(cfg)
+		u := mustUser(ctx, repo, *email)
+		if err := svc.ResetPassword(ctx, u.ID, readPassword(*password)); err != nil {
+			fail(err)
+		}
+		_ = repo.Audit(ctx, "password.reset", &u.ID, "", "cmd/admin", map[string]any{"by": "cmd/admin reset-password"})
+		fmt.Println("password replaced and all sessions revoked for", u.Email)
 	case "seed-dev":
 		devOnly(cfg)
 		seedDev(ctx, cfg, svc, repo, *email, readPassword(*password))
@@ -237,7 +245,7 @@ func readPassword(flagValue string) string {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: admin migrate | create-owner -email E | reset-2fa -email E | seed-dev -email E -password P | totp-code -email E | seed-projects -email E")
+	fmt.Fprintln(os.Stderr, "usage: admin migrate | create-owner -email E | reset-2fa -email E | reset-password -email E (dev) | seed-dev -email E -password P | totp-code -email E | seed-projects -email E")
 	os.Exit(2)
 }
 

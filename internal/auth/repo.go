@@ -117,6 +117,22 @@ func (r Repo) ResetTOTP(ctx context.Context, id uuid.UUID) error {
 	return tx.Commit(ctx)
 }
 
+// SetPassword replaces the password hash (cmd/admin reset-password, dev only) and revokes every session.
+func (r Repo) SetPassword(ctx context.Context, id uuid.UUID, hash string) error {
+	tx, err := r.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, token_version = token_version + 1, updated_at = NOW() WHERE id = $1`, id, hash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (r Repo) UseRecoveryCode(ctx context.Context, userID uuid.UUID, hash string) (bool, error) {
 	tag, err := r.DB.Exec(ctx, `UPDATE recovery_codes SET used_at = NOW() WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`, userID, hash)
 	return tag.RowsAffected() == 1, err

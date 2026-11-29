@@ -21,8 +21,19 @@ type Template struct {
 	Fields  map[string]*regexp.Regexp
 }
 
-// Templates is the complete list. Order confirmation and download links arrive with waves 8-9.
+// Templates is the complete list. Download links arrive with wave 9.
 var Templates = map[string]Template{
+	"order_paid": {
+		Subject: "Đã nhận thanh toán đơn {{code}}",
+		Body: "Xin chào,\n\nCreative Agency OS đã nhận {{amount}}đ cho đơn {{code}}: {{product}}.\n\n" +
+			"Sản phẩm đã có trong mục \"Sản phẩm của tôi\": {{link}}\n\nNếu bạn không thực hiện giao dịch này, hãy trả lời email này.\n\nCreative Agency OS",
+		Fields: map[string]*regexp.Regexp{
+			"code":    regexp.MustCompile(`^CAO[0-9]{4,10}$`),
+			"amount":  regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){0,4}$`),
+			"product": productNameRe,
+			"link":    regexp.MustCompile(`^https?://[A-Za-z0-9.:/_?=&%-]{1,300}$`),
+		},
+	},
 	"otp": {
 		Subject: "Mã đăng nhập Creative Agency OS: {{code}}",
 		Body: "Xin chào,\n\nMã đăng nhập của bạn là: {{code}}\nMã có hiệu lực trong {{minutes}} phút và chỉ dùng được một lần.\n\n" +
@@ -32,6 +43,7 @@ var Templates = map[string]Template{
 }
 
 var (
+	productNameRe      = regexp.MustCompile(`^[\p{L}\p{M}\p{N} .,:()+&'/!?-]{1,120}$`)
 	ErrUnknownTemplate = errors.New("mail: unknown template")
 	ErrBadField        = errors.New("mail: missing or invalid field")
 	emailRe            = regexp.MustCompile(`^[^@\s<>"',;]+@[^@\s<>"',;]+\.[^@\s<>"',;]+$`)

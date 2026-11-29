@@ -16,6 +16,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/customer"
 	"github.com/sophat95/Video-editing-backend/internal/health"
 	"github.com/sophat95/Video-editing-backend/internal/lead"
+	"github.com/sophat95/Video-editing-backend/internal/order"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	mw "github.com/sophat95/Video-editing-backend/internal/platform/middleware"
 	"github.com/sophat95/Video-editing-backend/internal/pricing"
@@ -33,6 +34,8 @@ type Deps struct {
 	Store project.ObjectStore
 	// Products overrides the products bucket (tests use an in-memory store).
 	Products catalog.Store
+	// PaymentSource overrides the SePay API for the reconcile job (tests).
+	PaymentSource order.Source
 	// LeadSources overrides the sources built from Cfg (tests).
 	LeadSources []lead.Source
 }
@@ -74,6 +77,32 @@ func NewCustomerService(d Deps) *customer.Service {
 		TTL: ttl, Pepper: d.Cfg.JWTSecret}
 }
 
+// NewOrderService is shared by the API (orders, webhook) and the worker (expiry, reconcile).
+func NewOrderService(d Deps) *order.Service {
+	ttl := d.Cfg.OrderTTL
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	shopURL := d.Cfg.ShopURL
+	if shopURL == "" {
+		shopURL = "http://localhost:3000"
+	}
+	return &order.Service{DB: d.DB, TTL: ttl, ShopURL: shopURL,
+		Bank: order.Bank{Code: d.Cfg.SepayBankCode, AccountNo: d.Cfg.SepayAccountNo, AccountName: d.Cfg.SepayAccountName}}
+}
+
+// NewReconciler reads the SePay API when SEPAY_API_KEY is set; nil otherwise (only the webhook then).
+func NewReconciler(d Deps) *order.Reconciler {
+	src := d.PaymentSource
+	if src == nil && d.Cfg.SepayAPIKey != "" {
+		src = order.SepayAPI{BaseURL: d.Cfg.SepayAPIURL, Key: d.Cfg.SepayAPIKey, AccountNo: d.Cfg.SepayAccountNo}
+	}
+	if src == nil {
+		return nil
+	}
+	return &order.Reconciler{Svc: NewOrderService(d), Source: src, Log: d.Log}
+}
+
 // NewLeadService is shared by the API (paste, "Quét ngay", Gate 1 decision) and the worker (scans).
 func NewLeadService(d Deps) *lead.Service {
 	src := d.LeadSources
@@ -109,7 +138,12 @@ func Router(d Deps) *gin.Engine {
 	ch.AdminRoutes(ceo)
 	ch.PublicRoutes(v1)
 	// Shop buyers (aud=cao-shop): OTP sign-in limited per IP on top of the per-email limits in the service.
-	customer.Handler{Svc: NewCustomerService(d), Production: d.Cfg.IsProduction()}.Routes(v1, mw.RateLimit(d.Redis, "shop_auth", 30, time.Minute))
+	cu := customer.Handler{Svc: NewCustomerService(d), Production: d.Cfg.IsProduction()}
+	cu.Routes(v1, mw.RateLimit(d.Redis, "shop_auth", 30, time.Minute))
+	oh := order.Handler{Svc: NewOrderService(d), WebhookSecret: d.Cfg.SepayWebhookSecret, Reconciler: NewReconciler(d)}
+	oh.ShopRoutes(v1, cu.RequireCustomer())
+	oh.AdminRoutes(ceo, ah.RequireFresh())
+	oh.WebhookRoutes(v1)
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
 		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })

@@ -20,6 +20,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	"github.com/sophat95/Video-editing-backend/internal/platform/db"
 	"github.com/sophat95/Video-editing-backend/internal/platform/logger"
+	"github.com/sophat95/Video-editing-backend/internal/server"
 )
 
 const (
@@ -57,6 +58,24 @@ func main() {
 		log.Warn("SMTP_HOST empty: dev mailbox, mail is written to this log and not sent")
 	}
 	outbox := mail.Outbox{DB: pool, Sender: sender, Log: log}
+	deps := server.Deps{Cfg: cfg, Log: log, DB: pool, Redis: rdb}
+	orders := server.NewOrderService(deps)
+	if rec := server.NewReconciler(deps); rec != nil {
+		rs := cron.New()
+		if _, err := rs.AddFunc(cfg.PaymentReconcileCron, func() {
+			if _, err := rec.Run(ctx); err != nil {
+				log.Error("payment reconcile", "error", err)
+			}
+		}); err != nil {
+			log.Error("PAYMENT_RECONCILE_CRON", "error", err)
+			os.Exit(1)
+		}
+		rs.Start()
+		defer rs.Stop()
+		log.Info("payment reconcile scheduled", "cron", cfg.PaymentReconcileCron)
+	} else {
+		log.Warn("SEPAY_API_KEY empty: no payment reconcile, only the webhook")
+	}
 	leads := &lead.Service{DB: pool, Sources: lead.SourcesFromConfig(cfg), Scorer: lead.RuleScorer{}, Log: log}
 	if err := leads.RecoverStale(ctx); err != nil {
 		log.Error("lead recover", "error", err)
@@ -93,6 +112,11 @@ func main() {
 			}
 			if _, err := leads.RunNext(ctx); err != nil {
 				log.Error("lead scan", "error", err)
+			}
+			if n, err := orders.ExpireDue(ctx); err != nil {
+				log.Error("order expiry", "error", err)
+			} else if n > 0 {
+				log.Info("orders expired", "count", n)
 			}
 			if _, err := outbox.Drain(ctx); err != nil {
 				log.Error("mail outbox", "error", err)

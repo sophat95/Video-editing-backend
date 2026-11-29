@@ -42,6 +42,8 @@ tags:
     description: Sản phẩm số, phiên bản .zip, bài học (mảng 2, QT-08)
   - name: shop
     description: Khách mua trên website (OTP email, cookie aud=cao-shop). Token khách gọi route quản trị bị 403 FORBIDDEN
+  - name: payments
+    description: Đơn hàng, webhook SePay, đối soát, xử lý tay của CEO (QT-08 §6)
   - name: public
     description: API công khai cho website (không đăng nhập)
   - name: pricing
@@ -1121,6 +1123,328 @@ paths:
                         niche: { type: string }
                         title: { type: string }
                         url: { type: string }
+  /api/v1/shop/orders:
+    post:
+      tags: [shop]
+      summary: Mua - tạo đơn Chờ thanh toán (mã CAOxxxx, VietQR, hạn ORDER_TTL_HOURS)
+      description: |
+        Đã sở hữu thì 409 ALREADY_OWNED (E6). Bấm lại khi còn đơn mở cho cùng sản phẩm thì trả lại đơn đó.
+      security: [{ shopCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_slug]
+              properties:
+                product_slug: { type: string }
+      responses:
+        '201':
+          description: Đơn + thông tin chuyển khoản
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order, payment]
+                properties:
+                  order: { $ref: '#/components/schemas/Order' }
+                  payment: { $ref: '#/components/schemas/Payment' }
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '404':
+          description: PRODUCT_NOT_FOUND (không có hoặc không Đang bán)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: ALREADY_OWNED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/orders/{code}:
+    get:
+      tags: [shop]
+      summary: Đơn của khách (trang QR hỏi lại để biết đã thanh toán chưa)
+      security: [{ shopCookie: [] }]
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string, example: CAO1234 } }
+      responses:
+        '200':
+          description: Đơn
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order, payment]
+                properties:
+                  order: { $ref: '#/components/schemas/Order' }
+                  payment: { $ref: '#/components/schemas/Payment' }
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '404':
+          description: ORDER_NOT_FOUND (kể cả đơn của khách khác)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/me/products:
+    get:
+      tags: [shop]
+      summary: Sản phẩm khách đang sở hữu (link tải ở Đợt 9)
+      security: [{ shopCookie: [] }]
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/OwnedProduct' } }
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/webhooks/sepay:
+    post:
+      tags: [payments]
+      summary: Thông báo tiền về từ SePay (công khai, chỉ chữ ký là thông tin xác thực)
+      description: |
+        Header `X-Sepay-Signature` = `sha256=` + hex(HMAC-SHA256(SEPAY_WEBHOOK_SECRET, `X-Sepay-Timestamp` + "." + body)), lệch giờ tối đa 15 phút
+        (theo `.claude/references/sepay-integration-playbook.md`; chưa thử với tài khoản SePay thật). Mỗi lần gọi đều ghi `webhook_log`.
+        `id` của SePay là khóa chống xử lý lặp. Kết quả nghiệp vụ trả 200 `{success: true, outcome}`; lỗi DB trả 500 để SePay gửi lại.
+      security: []
+      parameters:
+        - { name: X-Sepay-Signature, in: header, required: true, schema: { type: string } }
+        - { name: X-Sepay-Timestamp, in: header, required: true, schema: { type: string, description: Unix giây } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SepayWebhook' }
+      responses:
+        '200':
+          description: Đã nhận
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  outcome: { type: string, enum: [paid, paid_overpaid, underpaid, unmatched, refund_due, duplicate, ignored] }
+        '401':
+          description: INVALID_SIGNATURE (sai chữ ký, thiếu header, timestamp cũ, hoặc chưa cấu hình secret)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '500':
+          description: INTERNAL (SePay gửi lại)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/orders:
+    get:
+      tags: [payments]
+      summary: Đơn hàng (CEO). status=action là Cần xử lý + đơn còn tiền phải hoàn
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [all, action, pending, paid, expired, review, refunded] } }
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Order' } }
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/admin/orders/{id}/confirm:
+    post:
+      tags: [payments]
+      summary: CEO xác nhận tay đơn Cần xử lý → Đã thanh toán (mở quyền, gửi email)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Đơn sau khi xác nhận
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: INVALID_INPUT (thiếu ghi chú)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: ORDER_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: ORDER_STATE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/orders/{id}/refunded:
+    post:
+      tags: [payments]
+      summary: CEO đánh dấu đã tự hoàn tiền → Đã hoàn tiền (thu quyền)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Đơn sau khi đánh dấu
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: ORDER_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: ORDER_STATE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/bank-transactions:
+    get:
+      tags: [payments]
+      summary: Giao dịch ngân hàng. status=action là Chờ đối soát tay (E3) + Cần hoàn tiền (E7)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [all, action, matched, underpaid, unmatched, refund_due, ignored, resolved] } }
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/BankTransaction' } }
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/admin/bank-transactions/{id}/resolve:
+    post:
+      tags: [payments]
+      summary: CEO xử lý giao dịch - gán vào đơn (order_code) hoặc chỉ đánh dấu đã xử lý
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, maxLength: 500 }
+                order_code: { type: string, description: 'Chỉ với giao dịch Chờ đối soát tay' }
+      responses:
+        '200':
+          description: Giao dịch sau khi xử lý
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankTransaction'
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: TRANSACTION_NOT_FOUND, ORDER_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: TRANSACTION_HANDLED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/payments/reconcile:
+    post:
+      tags: [payments]
+      summary: Chạy đối soát ngay (worker tự chạy theo PAYMENT_RECONCILE_CRON)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Số giao dịch theo kết quả
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcomes: { type: object, additionalProperties: { type: integer } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '409':
+          description: RECONCILE_UNAVAILABLE (chưa có SEPAY_API_KEY)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/leads/upwork:
     post:
       tags: [leads]
@@ -1544,6 +1868,76 @@ components:
         note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
         proposal_text: { type: string, maxLength: 20000, description: 'Gate 2: proposal CEO đã sửa; trống = dùng nháp. {{PRICE}} được thay bằng giá gói' }
         manual_price_usd: { type: number, format: double, exclusiveMinimum: 0, description: 'Gate 2: giá CEO nhập tay; bắt buộc khi needs_manual_price (E4)' }
+    Order:
+      type: object
+      required: [id, code, product_slug, product_name, amount_vnd, received_vnd, refund_due_vnd, status, status_label, expires_at, paid_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, example: CAO1234, description: 'Nội dung chuyển khoản' }
+        product_slug: { type: string }
+        product_name: { type: string }
+        amount_vnd: { type: integer, format: int64 }
+        received_vnd: { type: integer, format: int64 }
+        refund_due_vnd: { type: integer, format: int64, description: 'Tiền thừa hoặc chuyển lặp, CEO hoàn tay' }
+        status: { type: string, enum: [pending, paid, expired, review, refunded] }
+        status_label: { type: string, enum: [Chờ thanh toán, Đã thanh toán, Hết hạn, Cần xử lý, Đã hoàn tiền] }
+        expires_at: { type: string, format: date-time }
+        paid_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        customer_email: { type: string, description: 'Chỉ ở API quản trị' }
+        note: { type: string }
+    Payment:
+      type: object
+      required: [bank_code, account_no, account_name, amount_vnd, content, qr_url, ready]
+      properties:
+        bank_code: { type: string }
+        account_no: { type: string }
+        account_name: { type: string }
+        amount_vnd: { type: integer, format: int64 }
+        content: { type: string }
+        qr_url: { type: string, description: 'Ảnh VietQR (img.vietqr.io); rỗng khi chưa cấu hình tài khoản nhận' }
+        ready: { type: boolean }
+    OwnedProduct:
+      type: object
+      required: [slug, name, type, major_version, latest_version, order_code, granted_at]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/ProductType' }
+        major_version: { type: integer, nullable: true, description: 'Cập nhật miễn phí trong cùng số chính (GD-06)' }
+        latest_version: { type: string, nullable: true }
+        order_code: { type: string }
+        granted_at: { type: string, format: date-time }
+    BankTransaction:
+      type: object
+      required: [id, sepay_id, source, gateway, amount_vnd, content, transaction_at, order_code, status, resolved_note, resolved_at, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        sepay_id: { type: integer, format: int64 }
+        source: { type: string, enum: [webhook, reconcile] }
+        gateway: { type: string }
+        amount_vnd: { type: integer, format: int64 }
+        content: { type: string }
+        transaction_at: { type: string, format: date-time, nullable: true }
+        order_code: { type: string, nullable: true }
+        status: { type: string, enum: [matched, underpaid, unmatched, refund_due, ignored, resolved] }
+        resolved_note: { type: string, nullable: true }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    SepayWebhook:
+      type: object
+      required: [id, transferType, transferAmount]
+      properties:
+        id: { type: integer, format: int64 }
+        gateway: { type: string }
+        transactionDate: { type: string, example: '2026-11-29 14:02:37' }
+        accountNumber: { type: string }
+        code: { type: string, nullable: true }
+        content: { type: string }
+        transferType: { type: string, enum: [in, out] }
+        transferAmount: { type: integer, format: int64 }
+        referenceCode: { type: string }
+        description: { type: string }
     Customer:
       type: object
       required: [id, email, name, email_verified_at, last_login_at, created_at]

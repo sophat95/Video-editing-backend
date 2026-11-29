@@ -200,6 +200,22 @@ func TestD8_02_UnderpaidGoesToReview(t *testing.T) {
 	if s.owns(s.slug) {
 		t.Fatal("refunded order keeps access")
 	}
+	// D9-06: every step is in the append-only order history, CEO actions with who and from where.
+	ev := s.do(s.c, "GET", "/api/v1/admin/orders/"+id+"/events", s.token, nil).Body["items"].([]any)
+	got := []string{}
+	for _, e := range ev {
+		m := e.(map[string]any)
+		got = append(got, m["action"].(string))
+		if strings.HasPrefix(m["action"].(string), "ceo_") && (m["actor"] != "ceo" || m["user_email"] != ownerEmail || m["ip"] == nil || m["note"] == "") {
+			t.Fatalf("CEO event without who/where/note: %v", m)
+		}
+	}
+	if strings.Join(got, ",") != "created,payment_underpaid,ceo_confirm,ceo_refunded" {
+		t.Fatalf("order history: %v", got)
+	}
+	if _, err := s.d.DB.Exec(context.Background(), `UPDATE order_events SET note = 'x'`); err == nil {
+		t.Fatal("order_events must be append-only")
+	}
 }
 
 // D8-03 / BR-05 / E7: the same notification twice is processed once; a second transfer for a paid order → Cần hoàn tiền.

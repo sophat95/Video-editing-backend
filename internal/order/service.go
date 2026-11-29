@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,6 +16,32 @@ import (
 
 	"github.com/sophat95/Video-editing-backend/internal/mail"
 )
+
+// Actor is who changed an order: the system (webhook, reconcile, expiry) or the CEO (user + IP), for order_events.
+type Actor struct {
+	UserID *uuid.UUID
+	IP     string
+}
+
+var System = Actor{}
+
+func (a Actor) kind() string {
+	if a.UserID != nil {
+		return "ceo"
+	}
+	return "system"
+}
+
+// logEvent appends to order_events (append-only, D9-06).
+func logEvent(ctx context.Context, tx pgx.Tx, orderID *string, txnID *int64, a Actor, action, note string) error {
+	var ip *string
+	if a.IP != "" {
+		ip = &a.IP
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, txn_id, actor, user_id, ip, action, note) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)`,
+		orderID, txnID, a.kind(), a.UserID, ip, action, note)
+	return err
+}
 
 type Service struct {
 	DB      *pgxpool.Pool
@@ -78,6 +105,9 @@ func (s *Service) Create(ctx context.Context, customerID uuid.UUID, slug string)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `INSERT INTO orders (customer_id, product_id, amount_vnd, expires_at) VALUES ($1, $2, $3, NOW() + make_interval(secs => $4)) RETURNING id::text`,
 			customerID, productID, price, s.TTL.Seconds()).Scan(&id)
+		if err == nil {
+			err = logEvent(ctx, tx, &id, nil, System, "created", "Khách tạo đơn trên website")
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -123,7 +153,8 @@ func (s *Service) Owned(ctx context.Context, customerID uuid.UUID) ([]Owned, err
 
 // ExpireDue moves unpaid orders past their 24 h to Hết hạn (E8). A late exact payment still opens them (E9).
 func (s *Service) ExpireDue(ctx context.Context) (int64, error) {
-	tag, err := s.DB.Exec(ctx, `UPDATE orders SET status = 'expired', updated_at = NOW() WHERE status = 'pending' AND expires_at <= NOW()`)
+	tag, err := s.DB.Exec(ctx, `WITH e AS (UPDATE orders SET status = 'expired', updated_at = NOW() WHERE status = 'pending' AND expires_at <= NOW() RETURNING id)
+		INSERT INTO order_events (order_id, actor, action, note) SELECT id, 'system', 'expired', 'Quá hạn giữ đơn, chưa nhận tiền' FROM e`)
 	return tag.RowsAffected(), err
 }
 
@@ -179,17 +210,23 @@ func (s *Service) Process(ctx context.Context, t Txn, source string) (string, er
 		return OutIgnored, tx.Commit(ctx)
 	}
 	code := ExtractCode(t.Code, t.Content)
+	unmatched := func(why string) (string, error) { // E3: Chờ đối soát tay
+		if err := logEvent(ctx, tx, nil, &txnID, System, "payment_unmatched", why); err != nil {
+			return "", err
+		}
+		return OutUnmatched, tx.Commit(ctx)
+	}
 	if code == "" {
-		return OutUnmatched, tx.Commit(ctx) // E3: Chờ đối soát tay
+		return unmatched("Nội dung chuyển khoản không có mã đơn (" + source + ")")
 	}
 	o, err := scanOrder(tx.QueryRow(ctx, `SELECT `+orderCols+orderFrom+` WHERE o.code = $1 FOR UPDATE OF o`, code))
 	if errors.Is(err, ErrNotFound) {
-		return OutUnmatched, tx.Commit(ctx)
+		return unmatched("Mã " + code + " không có đơn nào (" + source + ")")
 	}
 	if err != nil {
 		return "", err
 	}
-	out, err := s.apply(ctx, tx, txnID, o, t.Amount)
+	out, err := s.apply(ctx, tx, txnID, o, t.Amount, System, source)
 	if err != nil {
 		return "", err
 	}
@@ -197,10 +234,12 @@ func (s *Service) Process(ctx context.Context, t Txn, source string) (string, er
 }
 
 // apply is QT-08 §6 for a transaction that names an order.
-func (s *Service) apply(ctx context.Context, tx pgx.Tx, txnID int64, o *Order, amount int64) (string, error) {
+func (s *Service) apply(ctx context.Context, tx pgx.Tx, txnID int64, o *Order, amount int64, a Actor, via string) (string, error) {
 	link := func(st string) error {
-		_, err := tx.Exec(ctx, `UPDATE bank_transactions SET order_id = $2, status = $3 WHERE id = $1`, txnID, o.ID, st)
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET order_id = $2, status = $3 WHERE id = $1`, txnID, o.ID, st); err != nil {
+			return err
+		}
+		return logEvent(ctx, tx, &o.ID, &txnID, a, "payment_"+st, fmt.Sprintf("Nhận %sđ qua %s", VND(amount), via))
 	}
 	switch o.Status {
 	case "pending", "expired": // E9: a late payment of the right amount still opens the order

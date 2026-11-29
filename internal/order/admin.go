@@ -86,7 +86,7 @@ func (s *Service) lockOrder(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*Orde
 }
 
 // Confirm is the CEO opening a Cần xử lý order by hand (§7: Cần xử lý → Đã thanh toán), e.g. after the buyer paid the rest.
-func (s *Service) Confirm(ctx context.Context, id uuid.UUID, rawNote string) (*Order, error) {
+func (s *Service) Confirm(ctx context.Context, id uuid.UUID, a Actor, rawNote string) (*Order, error) {
 	n, err := note(rawNote)
 	if err != nil {
 		return nil, err
@@ -106,6 +106,9 @@ func (s *Service) Confirm(ctx context.Context, id uuid.UUID, rawNote string) (*O
 	if _, err := tx.Exec(ctx, `UPDATE orders SET status = 'paid', paid_at = NOW(), note = $2, updated_at = NOW() WHERE id = $1`, id, "CEO xác nhận tay: "+n); err != nil {
 		return nil, err
 	}
+	if err := logEvent(ctx, tx, &o.ID, nil, a, "ceo_confirm", n); err != nil {
+		return nil, err
+	}
 	if err := s.grant(ctx, tx, o); err != nil {
 		return nil, err
 	}
@@ -116,7 +119,7 @@ func (s *Service) Confirm(ctx context.Context, id uuid.UUID, rawNote string) (*O
 }
 
 // MarkRefunded records that the CEO sent the money back (§7: Đã thanh toán → Đã hoàn tiền). Access is withdrawn.
-func (s *Service) MarkRefunded(ctx context.Context, id uuid.UUID, rawNote string) (*Order, error) {
+func (s *Service) MarkRefunded(ctx context.Context, id uuid.UUID, a Actor, rawNote string) (*Order, error) {
 	n, err := note(rawNote)
 	if err != nil {
 		return nil, err
@@ -139,6 +142,9 @@ func (s *Service) MarkRefunded(ctx context.Context, id uuid.UUID, rawNote string
 	if _, err := tx.Exec(ctx, `UPDATE entitlements SET revoked_at = NOW() WHERE order_id = $1 AND revoked_at IS NULL`, id); err != nil {
 		return nil, err
 	}
+	if err := logEvent(ctx, tx, &o.ID, nil, a, "ceo_refunded", n); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -147,7 +153,7 @@ func (s *Service) MarkRefunded(ctx context.Context, id uuid.UUID, rawNote string
 
 // ResolveTxn closes a transaction that needs the CEO. With an order code, a Chờ đối soát tay transfer is applied to
 // that order (same rules as a matched transfer); without one it is only marked handled (refunded, contacted, ...).
-func (s *Service) ResolveTxn(ctx context.Context, id int64, orderCode, rawNote string) (*Transaction, error) {
+func (s *Service) ResolveTxn(ctx context.Context, id int64, a Actor, orderCode, rawNote string) (*Transaction, error) {
 	n, err := note(rawNote)
 	if err != nil {
 		return nil, err
@@ -177,7 +183,10 @@ func (s *Service) ResolveTxn(ctx context.Context, id int64, orderCode, rawNote s
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.apply(ctx, tx, id, o, amount); err != nil {
+		if _, err := s.apply(ctx, tx, id, o, amount, a, "CEO gán tay"); err != nil {
+			return nil, err
+		}
+		if err := logEvent(ctx, tx, &o.ID, &id, a, "ceo_assign", n); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET resolved_note = $2, resolved_at = NOW() WHERE id = $1`, id, "Gán tay vào "+code+": "+n); err != nil {
@@ -194,6 +203,14 @@ func (s *Service) ResolveTxn(ctx context.Context, id int64, orderCode, rawNote s
 		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET status = 'resolved', resolved_note = $2, resolved_at = NOW() WHERE id = $1`, id, n); err != nil {
 			return nil, err
 		}
+		var oid *string
+		if orderID != nil {
+			v := orderID.String()
+			oid = &v
+		}
+		if err := logEvent(ctx, tx, oid, &id, a, "ceo_resolve", n); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -205,4 +222,25 @@ func (s *Service) ResolveTxn(ctx context.Context, id int64, orderCode, rawNote s
 	}
 	t, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Transaction])
 	return &t, err
+}
+
+type Event struct {
+	ID        int64     `json:"id"`
+	TxnID     *int64    `json:"txn_id"`
+	Actor     string    `json:"actor"`
+	UserEmail *string   `json:"user_email"`
+	IP        *string   `json:"ip"`
+	Action    string    `json:"action"`
+	Note      string    `json:"note"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Events is the order's append-only history (D9-06).
+func (s *Service) Events(ctx context.Context, id uuid.UUID) ([]Event, error) {
+	rows, err := s.DB.Query(ctx, `SELECT e.id, e.txn_id, e.actor, u.email, e.ip, e.action, e.note, e.created_at FROM order_events e
+		LEFT JOIN users u ON u.id = e.user_id WHERE e.order_id = $1 ORDER BY e.created_at, e.id`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
 }

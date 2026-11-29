@@ -1279,6 +1279,38 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorBody' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/admin/orders/{id}/events:
+    get:
+      tags: [payments]
+      summary: Lịch sử đơn (chỉ ghi thêm) - tạo đơn, tiền về, hết hạn, mọi thao tác CEO kèm người, IP, ghi chú (D9-06)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Sự kiện theo thời gian
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, txn_id, actor, user_email, ip, action, note, created_at]
+                      properties:
+                        id: { type: integer, format: int64 }
+                        txn_id: { type: integer, format: int64, nullable: true }
+                        actor: { type: string, enum: [system, ceo] }
+                        user_email: { type: string, nullable: true }
+                        ip: { type: string, nullable: true }
+                        action: { type: string, example: ceo_confirm, description: 'created, expired, payment_matched, payment_underpaid, payment_refund_due, payment_unmatched, ceo_confirm, ceo_refunded, ceo_assign, ceo_resolve' }
+                        note: { type: string }
+                        created_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
   /api/v1/admin/orders/{id}/confirm:
     post:
       tags: [payments]

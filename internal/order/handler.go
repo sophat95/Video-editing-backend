@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/customer"
 	"github.com/sophat95/Video-editing-backend/internal/platform/httpx"
 )
@@ -33,6 +34,7 @@ func (h Handler) ShopRoutes(g *gin.RouterGroup, requireCustomer gin.HandlerFunc)
 // AdminRoutes: reads need the CEO MFA session; anything about money also needs a fresh check (architecture §8).
 func (h Handler) AdminRoutes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	g.GET("/admin/orders", h.list)
+	g.GET("/admin/orders/:id/events", h.events)
 	g.POST("/admin/orders/:id/confirm", fresh, h.confirm)
 	g.POST("/admin/orders/:id/refunded", fresh, h.refunded)
 	g.GET("/admin/bank-transactions", h.txns)
@@ -112,12 +114,32 @@ func (h Handler) orderAction(c *gin.Context, fn func(id uuid.UUID, note string) 
 	reply(c, http.StatusOK, o, err)
 }
 
+func ceo(c *gin.Context) Actor {
+	a := Actor{IP: c.ClientIP()}
+	if id, ok := auth.CurrentUserID(c); ok {
+		a.UserID = &id
+	}
+	return a
+}
+
 func (h Handler) confirm(c *gin.Context) {
-	h.orderAction(c, func(id uuid.UUID, n string) (*Order, error) { return h.Svc.Confirm(c.Request.Context(), id, n) })
+	h.orderAction(c, func(id uuid.UUID, n string) (*Order, error) { return h.Svc.Confirm(c.Request.Context(), id, ceo(c), n) })
 }
 
 func (h Handler) refunded(c *gin.Context) {
-	h.orderAction(c, func(id uuid.UUID, n string) (*Order, error) { return h.Svc.MarkRefunded(c.Request.Context(), id, n) })
+	h.orderAction(c, func(id uuid.UUID, n string) (*Order, error) {
+		return h.Svc.MarkRefunded(c.Request.Context(), id, ceo(c), n)
+	})
+}
+
+func (h Handler) events(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.Abort(c, ErrNotFound)
+		return
+	}
+	items, err := h.Svc.Events(c.Request.Context(), id)
+	reply(c, http.StatusOK, gin.H{"items": items}, err)
 }
 
 func (h Handler) resolve(c *gin.Context) {
@@ -131,7 +153,7 @@ func (h Handler) resolve(c *gin.Context) {
 		httpx.Abort(c, ErrBadInput)
 		return
 	}
-	t, err := h.Svc.ResolveTxn(c.Request.Context(), id, in.OrderCode, in.Note)
+	t, err := h.Svc.ResolveTxn(c.Request.Context(), id, ceo(c), in.OrderCode, in.Note)
 	reply(c, http.StatusOK, t, err)
 }
 

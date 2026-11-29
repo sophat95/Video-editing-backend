@@ -604,7 +604,7 @@ paths:
   /api/v1/portfolio-links:
     get:
       tags: [pricing]
-      summary: Link portfolio theo ngách (nháp proposal lấy tối đa 3 link đúng ngách, BR-08)
+      summary: Link portfolio theo ngách (nháp proposal lấy tối đa 3 link mới nhất đúng ngách, BR-08)
       security: [{ bearer: [] }]
       responses:
         '200':

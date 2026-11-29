@@ -12,6 +12,7 @@ import (
 
 	"github.com/sophat95/Video-editing-backend/api"
 	"github.com/sophat95/Video-editing-backend/internal/auth"
+	"github.com/sophat95/Video-editing-backend/internal/catalog"
 	"github.com/sophat95/Video-editing-backend/internal/health"
 	"github.com/sophat95/Video-editing-backend/internal/lead"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
@@ -29,6 +30,8 @@ type Deps struct {
 	S3    *storage.Client
 	// Store overrides S3 as the artifact store (tests use an in-memory store).
 	Store project.ObjectStore
+	// Products overrides the products bucket (tests use an in-memory store).
+	Products catalog.Store
 	// LeadSources overrides the sources built from Cfg (tests).
 	LeadSources []lead.Source
 }
@@ -45,6 +48,17 @@ func NewProjectService(d Deps) *project.Service {
 		svc.Store = d.Store
 	} else if d.S3 != nil {
 		svc.Store = d.S3
+	}
+	return svc
+}
+
+// NewCatalogService uses the private products bucket (S3_BUCKET_PRODUCTS).
+func NewCatalogService(d Deps) *catalog.Service {
+	svc := &catalog.Service{DB: d.DB}
+	if d.Products != nil {
+		svc.Store = d.Products
+	} else if d.S3 != nil {
+		svc.Store = d.S3.ForBucket(d.Cfg.S3BucketProduct)
 	}
 	return svc
 }
@@ -78,6 +92,9 @@ func Router(d Deps) *gin.Engine {
 	project.Handler{Svc: NewProjectService(d)}.Routes(ceo, ah.RequireFresh())
 	pricing.Handler{Svc: &pricing.Service{DB: d.DB}}.Routes(ceo)
 	lead.Handler{Svc: NewLeadService(d)}.Routes(ceo, ah.RequireFresh())
+	ch := catalog.Handler{Svc: NewCatalogService(d)}
+	ch.AdminRoutes(ceo)
+	ch.PublicRoutes(v1)
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
 		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })

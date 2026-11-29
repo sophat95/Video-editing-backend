@@ -5,11 +5,14 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 type Client struct {
@@ -55,6 +58,43 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, contentType s
 		ContentType: aws.String(contentType), ContentLength: aws.Int64(int64(len(body)))})
 	return err
 }
+
+// ForBucket returns a client for another bucket with the same endpoints and credentials.
+func (c *Client) ForBucket(bucket string) *Client {
+	cp := *c
+	cp.Bucket = bucket
+	return &cp
+}
+
+// PresignPut signs a single PUT of exactly size bytes (Content-Length is a signed header), for browser uploads.
+func (c *Client) PresignPut(ctx context.Context, key string, size int64, contentType string) (string, error) {
+	r, err := c.Presign.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key),
+		ContentLength: aws.Int64(size), ContentType: aws.String(contentType)}, s3.WithPresignExpires(c.TTL))
+	if err != nil {
+		return "", err
+	}
+	return r.URL, nil
+}
+
+// Open streams an object; ErrNoObject when it does not exist.
+func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, int64, error) {
+	out, err := c.S3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key)})
+	if err != nil {
+		var nk *types.NoSuchKey
+		if errors.As(err, &nk) {
+			return nil, 0, ErrNoObject
+		}
+		return nil, 0, err
+	}
+	return out.Body, aws.ToInt64(out.ContentLength), nil
+}
+
+func (c *Client) Delete(ctx context.Context, key string) error {
+	_, err := c.S3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key)})
+	return err
+}
+
+var ErrNoObject = errors.New("object not found")
 
 // PresignGet returns a time-limited download link signed for the public endpoint.
 func (c *Client) PresignGet(ctx context.Context, key string) (string, error) {

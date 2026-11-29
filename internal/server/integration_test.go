@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/platform/cache"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	"github.com/sophat95/Video-editing-backend/internal/platform/db"
+	"github.com/sophat95/Video-editing-backend/internal/storage"
 )
 
 const (
@@ -66,7 +68,8 @@ func setupWith(t *testing.T, adjust func(*Deps)) *env {
 	rdb.FlushDB(ctx)
 	cfg := config.Config{AppEnv: "development", AppURL: "http://test", JWTSecret: []byte(strings.Repeat("k", 32)),
 		JWTExpiresIn: 15 * time.Minute, RefreshExpires: 24 * time.Hour, TOTPEncKey: bytes.Repeat([]byte{7}, 32)}
-	d := Deps{Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: pool, Redis: rdb, Store: &memStore{objs: map[string][]byte{}}}
+	d := Deps{Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: pool, Redis: rdb, Store: &memStore{objs: map[string][]byte{}},
+		Products: &memStore{objs: map[string][]byte{}}}
 	if adjust != nil {
 		adjust(&d)
 	}
@@ -97,6 +100,33 @@ func (m *memStore) Put(_ context.Context, key string, body []byte, _ string) err
 
 func (m *memStore) PresignGet(_ context.Context, key string) (string, error) {
 	return "http://minio.test/" + key + "?X-Amz-Signature=test", nil
+}
+
+func (m *memStore) PresignPut(_ context.Context, key string, size int64, _ string) (string, error) {
+	return fmt.Sprintf("http://minio.test/products/%s?size=%d&X-Amz-Signature=test", key, size), nil
+}
+
+func (m *memStore) Open(_ context.Context, key string) (io.ReadCloser, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.objs[key]
+	if !ok {
+		return nil, 0, storage.ErrNoObject
+	}
+	return io.NopCloser(bytes.NewReader(b)), int64(len(b)), nil
+}
+
+func (m *memStore) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.objs, key)
+	return nil
+}
+
+func (m *memStore) put(key string, b []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objs[key] = b
 }
 
 func (m *memStore) get(key string) (string, bool) {

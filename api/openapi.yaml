@@ -38,6 +38,10 @@ tags:
   - name: auth
   - name: projects
   - name: leads
+  - name: catalog
+    description: Sản phẩm số, phiên bản .zip, bài học (mảng 2, QT-08)
+  - name: public
+    description: API công khai cho website (không đăng nhập)
   - name: pricing
     description: Bảng giá, link portfolio và proposal Gate 2 (Skill 02, QT-03)
 paths:
@@ -657,6 +661,297 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/products:
+    get:
+      tags: [catalog]
+      summary: Mọi sản phẩm, kể cả Nháp và Ngừng bán (BR-11)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Product' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+    post:
+      tags: [catalog]
+      summary: Tạo sản phẩm (trạng thái Nháp)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductInput' }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+        '400':
+          description: INVALID_PRODUCT (mã không kebab-case, loại lạ, giá <= 0...)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '409':
+          description: SLUG_TAKEN
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/products/{id}:
+    get:
+      tags: [catalog]
+      summary: Sản phẩm + phiên bản + bài học
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Chi tiết
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProductDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+    put:
+      tags: [catalog]
+      summary: Sửa tên, giá, phần mềm hỗ trợ, mô tả, link nhóm (mã và loại cố định)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductInput' }
+      responses:
+        '200':
+          description: Đã sửa
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+        '400':
+          description: INVALID_PRODUCT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/products/{id}/status:
+    post:
+      tags: [catalog]
+      summary: Đang bán / Ngừng bán
+      description: |
+        Mở bán cần ít nhất một phiên bản `ready` (khóa học: ít nhất một bài học). Ngừng bán không thu quyền người đã mua (BR-11).
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [active, inactive] }
+      responses:
+        '200':
+          description: Sản phẩm sau khi đổi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+        '400':
+          description: INVALID_STATUS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: PRODUCT_NOT_READY
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/products/{id}/versions:
+    post:
+      tags: [catalog]
+      summary: Khai báo phiên bản, nhận link presigned PUT
+      description: |
+        Ghi phiên bản `pending` rồi trả URL ký sẵn để trình duyệt PUT đúng `size_bytes` byte vào bucket private `S3_BUCKET_PRODUCTS`
+        (key `<slug>/<slug>-v<semver>.zip`, header `Content-Type: application/zip`). Khai báo lại phiên bản chưa `ready` thì thay khai báo cũ.
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadInput' }
+      responses:
+        '201':
+          description: Link upload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadTicket' }
+        '400':
+          description: INVALID_VERSION (semver, tên file phải là <slug>-v<semver>.zip, kích thước <= 2 GB, sha256, plugin thiếu phiên bản AE / Pr đã thử)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: VERSION_EXISTS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503':
+          description: STORAGE_UNAVAILABLE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/products/{id}/versions/{vid}/complete:
+    post:
+      tags: [catalog]
+      summary: Xác nhận đã upload (server đọc lại file, kiểm kích thước + sha256, D6-01)
+      description: |
+        Khớp → `ready`. Không khớp → xoá file trên kho, phiên bản `failed`, trả SHA256_MISMATCH.
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Phiên bản ready
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProductVersion' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PRODUCT_NOT_FOUND, VERSION_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: UPLOAD_MISSING, SHA256_MISMATCH, VERSION_NOT_PENDING
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503':
+          description: STORAGE_UNAVAILABLE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/products/{id}/lessons:
+    put:
+      tags: [catalog]
+      summary: Thay toàn bộ danh sách bài học (chỉ khóa học), theo thứ tự gửi lên
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Lesson' } }
+      responses:
+        '200':
+          description: Danh sách bài sau khi lưu
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Lesson' } }
+        '400':
+          description: INVALID_LESSONS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: NOT_A_COURSE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/public/products:
+    get:
+      tags: [public]
+      summary: Sản phẩm Đang bán (không cần đăng nhập)
+      security: []
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/PublicProduct' } }
+  /api/v1/public/products/{slug}:
+    get:
+      tags: [public]
+      summary: Trang sản phẩm Đang bán; sản phẩm Nháp/Ngừng bán trả 404
+      security: []
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Sản phẩm + danh sách bài (không có link video)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [product, lessons]
+                properties:
+                  product: { $ref: '#/components/schemas/PublicProduct' }
+                  lessons: { type: array, items: { $ref: '#/components/schemas/PublicLesson' } }
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/leads/upwork:
     post:
       tags: [leads]
@@ -1075,6 +1370,106 @@ components:
         note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
         proposal_text: { type: string, maxLength: 20000, description: 'Gate 2: proposal CEO đã sửa; trống = dùng nháp. {{PRICE}} được thay bằng giá gói' }
         manual_price_usd: { type: number, format: double, exclusiveMinimum: 0, description: 'Gate 2: giá CEO nhập tay; bắt buộc khi needs_manual_price (E4)' }
+    ProductType:
+      type: string
+      enum: [plugin, skill, template, course]
+    ProductInput:
+      type: object
+      required: [name, price_vnd]
+      properties:
+        slug: { type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', minLength: 3, maxLength: 60, description: 'Chỉ khi tạo; cố định sau đó' }
+        name: { type: string, maxLength: 120 }
+        type: { $ref: '#/components/schemas/ProductType' }
+        price_vnd: { type: integer, format: int64, minimum: 1, maximum: 100000000 }
+        supported_software: { type: string, maxLength: 200 }
+        description: { type: string, maxLength: 5000 }
+        group_link: { type: string, description: 'Link nhóm kín (khóa học), chỉ người mua thấy' }
+    Product:
+      type: object
+      required: [id, slug, name, type, type_label, price_vnd, supported_software, description, group_link, status, status_label, latest_version, lesson_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/ProductType' }
+        type_label: { type: string }
+        price_vnd: { type: integer, format: int64 }
+        supported_software: { type: string }
+        description: { type: string }
+        group_link: { type: string }
+        status: { type: string, enum: [draft, active, inactive] }
+        status_label: { type: string, enum: [Nháp, Đang bán, Ngừng bán] }
+        latest_version: { type: string, nullable: true, description: 'Phiên bản ready mới nhất' }
+        lesson_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ProductVersion:
+      type: object
+      required: [id, semver, file_name, size_bytes, sha256, tested_on, notes, status, error, created_at, uploaded_at]
+      properties:
+        id: { type: string, format: uuid }
+        semver: { type: string }
+        file_name: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        sha256: { type: string }
+        tested_on: { type: string }
+        notes: { type: string }
+        status: { type: string, enum: [pending, ready, failed] }
+        error: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        uploaded_at: { type: string, format: date-time, nullable: true }
+    UploadInput:
+      type: object
+      required: [semver, file_name, size_bytes, sha256]
+      properties:
+        semver: { type: string, pattern: '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$' }
+        file_name: { type: string, description: '<slug>-v<semver>.zip' }
+        size_bytes: { type: integer, format: int64, minimum: 1, maximum: 2147483648 }
+        sha256: { type: string, description: '64 ký tự hex, trình duyệt tự tính' }
+        tested_on: { type: string, maxLength: 200, description: 'Bắt buộc với plugin (BR-09)' }
+        notes: { type: string, maxLength: 2000 }
+    UploadTicket:
+      type: object
+      required: [version, upload_url, content_type]
+      properties:
+        version: { $ref: '#/components/schemas/ProductVersion' }
+        upload_url: { type: string, description: 'Presigned PUT, hạn S3_PRESIGN_TTL' }
+        content_type: { type: string, enum: [application/zip] }
+    Lesson:
+      type: object
+      required: [title, video_url]
+      properties:
+        position: { type: integer, readOnly: true }
+        title: { type: string, maxLength: 200 }
+        video_url: { type: string, description: 'http(s), video không công khai' }
+        duration_minutes: { type: integer, minimum: 0, maximum: 600 }
+    ProductDetail:
+      type: object
+      required: [product, versions, lessons]
+      properties:
+        product: { $ref: '#/components/schemas/Product' }
+        versions: { type: array, items: { $ref: '#/components/schemas/ProductVersion' } }
+        lessons: { type: array, items: { $ref: '#/components/schemas/Lesson' } }
+    PublicProduct:
+      type: object
+      required: [slug, name, type, type_label, price_vnd, supported_software, description, latest_version, lesson_count]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/ProductType' }
+        type_label: { type: string }
+        price_vnd: { type: integer, format: int64 }
+        supported_software: { type: string }
+        description: { type: string }
+        latest_version: { type: string, nullable: true }
+        lesson_count: { type: integer }
+    PublicLesson:
+      type: object
+      required: [position, title, duration_minutes]
+      properties:
+        position: { type: integer }
+        title: { type: string }
+        duration_minutes: { type: integer }
     RateCard:
       type: object
       required: [name, unit, price_low, price_high]

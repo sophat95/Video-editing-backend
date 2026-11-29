@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sophat95/Video-editing-backend/internal/gate"
+	"github.com/sophat95/Video-editing-backend/internal/pricing"
 	"github.com/sophat95/Video-editing-backend/internal/project"
 	"github.com/sophat95/Video-editing-backend/internal/skills"
 )
@@ -22,6 +23,17 @@ type Runner struct {
 	DB  *pgxpool.Pool
 	Log *slog.Logger
 	Run func(kind string, in skills.Input) (skills.Report, []skills.Usage, error)
+	// DBSkills are real Skills that read and write inside the job transaction (Skill 02 from wave 5).
+	// A kind missing here runs the fake Skill. nil = the default set (DefaultDBSkills).
+	DBSkills map[string]DBSkill
+}
+
+// DBSkill returns the Gate report payload; it must carry the common report fields (question, sections,
+// option_count, suspicious) so the decision code and the web treat it like any report.
+type DBSkill func(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in skills.Input) (any, []skills.Usage, error)
+
+func DefaultDBSkills() map[string]DBSkill {
+	return map[string]DBSkill{"skill_02": pricing.Skill{}.Run}
 }
 
 // RunOnce processes at most one queued job. It returns false when the queue is empty.
@@ -113,7 +125,18 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 	_ = json.Unmarshal(payload, &p)
 	in.ChangeNote = p.ChangeNote
 
-	rep, usage, runErr := safeRun(run, kind, in)
+	dbSkills := r.DBSkills
+	if dbSkills == nil {
+		dbSkills = DefaultDBSkills()
+	}
+	var rep any
+	var usage []skills.Usage
+	var runErr error
+	if f, ok := dbSkills[kind]; ok {
+		rep, usage, runErr = safeDBRun(ctx, f, tx, projectID, in)
+	} else {
+		rep, usage, runErr = safeRun(run, kind, in)
+	}
 	for _, u := range usage {
 		if _, err := tx.Exec(ctx, `INSERT INTO ai_usage (project_id, job_id, provider, model, step, tokens_in, tokens_out, cost_usd) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			projectID, jobID, u.Provider, u.Model, u.Step, u.TokensIn, u.TokensOut, u.CostUSD); err != nil {
@@ -146,8 +169,12 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 	if err := project.LogEvent(ctx, tx, projectID, "report", "worker", msg, map[string]any{"job_id": jobID, "gate": g, "attempt": attempt}); err != nil {
 		return err
 	}
-	if rep.Suspicious != "" {
-		if err := project.LogEvent(ctx, tx, projectID, "blocked", "worker", "Chặn lệnh nằm trong nội dung đọc được (E1): "+rep.Suspicious, map[string]any{"job_id": jobID}); err != nil {
+	var flag struct {
+		Suspicious string `json:"suspicious"`
+	}
+	_ = json.Unmarshal(body, &flag)
+	if flag.Suspicious != "" {
+		if err := project.LogEvent(ctx, tx, projectID, "blocked", "worker", "Chặn lệnh nằm trong nội dung đọc được (E1): "+flag.Suspicious, map[string]any{"job_id": jobID}); err != nil {
 			return err
 		}
 	}
@@ -163,6 +190,25 @@ func safeRun(run func(string, skills.Input) (skills.Report, []skills.Usage, erro
 		}
 	}()
 	return run(kind, in)
+}
+
+func safeDBRun(ctx context.Context, f DBSkill, tx pgx.Tx, projectID uuid.UUID, in skills.Input) (rep any, u []skills.Usage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("skill panic: %v", p)
+		}
+	}()
+	// A savepoint keeps a failed Skill's partial writes out, while the E7 bookkeeping still commits.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	rep, u, err = f(ctx, sp, projectID, in)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return nil, u, err
+	}
+	return rep, u, sp.Commit(ctx)
 }
 
 // Drain runs jobs until the queue is empty.

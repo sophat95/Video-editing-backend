@@ -3,6 +3,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"time"
 
@@ -46,4 +47,20 @@ func New(o Options) *Client {
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.S3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(c.Bucket)})
 	return err
+}
+
+// Put stores a small object (proposal, report) under key.
+func (c *Client) Put(ctx context.Context, key string, body []byte, contentType string) error {
+	_, err := c.S3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key), Body: bytes.NewReader(body),
+		ContentType: aws.String(contentType), ContentLength: aws.Int64(int64(len(body)))})
+	return err
+}
+
+// PresignGet returns a time-limited download link signed for the public endpoint.
+func (c *Client) PresignGet(ctx context.Context, key string) (string, error) {
+	r, err := c.Presign.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key)}, s3.WithPresignExpires(c.TTL))
+	if err != nil {
+		return "", err
+	}
+	return r.URL, nil
 }

@@ -33,9 +33,21 @@ var (
 	ErrFootageRequired = httpx.New(http.StatusUnprocessableEntity, "FOOTAGE_REQUIRED", "Khách đồng ý thì cần đường dẫn footage trên máy dựng.")
 	ErrBadPath         = httpx.New(http.StatusUnprocessableEntity, "INVALID_PATH", "Đường dẫn phải là đường dẫn tuyệt đối trên máy dựng.")
 	ErrProjectNotFound = httpx.New(http.StatusNotFound, "PROJECT_NOT_FOUND", "Không tìm thấy dự án.")
+	ErrPriceNotDefined = httpx.New(http.StatusUnprocessableEntity, "PRICE_NOT_DEFINED", "Ngách này chưa có giá chuẩn: sếp nhập giá tay (USD) khi chốt gói.")
+	ErrBadProposal     = httpx.New(http.StatusBadRequest, "INVALID_PROPOSAL", "Nội dung proposal hoặc giá nhập tay không hợp lệ.")
+	ErrStoreFailed     = httpx.New(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "Không lưu được file proposal. Gói chưa được chốt, sếp thử lại sau.")
 )
 
-type Service struct{ DB *pgxpool.Pool }
+// ObjectStore saves artifacts to MinIO (storage.Client). nil in tests that do not reach Gate 2.
+type ObjectStore interface {
+	Put(ctx context.Context, key string, body []byte, contentType string) error
+	PresignGet(ctx context.Context, key string) (string, error)
+}
+
+type Service struct {
+	DB    *pgxpool.Pool
+	Store ObjectStore
+}
 
 // rejectQueuedJobs skips jobs a worker has already locked: the worker locks job then project, so waiting on
 // them here (project already locked) would deadlock. The worker then sees the closed status and rejects the job.
@@ -274,6 +286,10 @@ type DecisionInput struct {
 	Action      string `json:"action"`
 	OptionIndex *int   `json:"option_index"`
 	Note        string `json:"note"`
+	// Gate 2 only: the CEO's edited proposal (empty = the draft as presented) and the price typed by hand
+	// when the niche has no standard price (QT-03 E4, GD-04).
+	ProposalText   string   `json:"proposal_text"`
+	ManualPriceUSD *float64 `json:"manual_price_usd"`
 }
 
 // Decide applies a CEO decision. Rejected attempts are logged too (E2/E3), outside the failed transaction.
@@ -295,7 +311,7 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 	if !ok {
 		return ErrInvalidDecision
 	}
-	if hasNUL(in.Note) {
+	if hasNUL(in.Note, in.ProposalText) {
 		return httpx.ErrBadRequest
 	}
 	tx, err := s.DB.Begin(ctx)
@@ -356,12 +372,19 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 	}
 	set := `status = $2, updated_at = NOW()`
 	args := []any{id, string(out.Next)}
-	if action == gate.SelectOption && (g == 2 || g == 3) {
+	if action == gate.SelectOption && g == 2 {
+		label, err := s.finalizeProposal(ctx, tx, p, rep.Attempt, *opt, in)
+		if err != nil {
+			return err
+		}
+		set += ", package = $3"
+		args = append(args, label)
+	} else if action == gate.SelectOption && g == 3 {
 		label, err := optionTitle(ctx, tx, rep.ID, *opt)
 		if err != nil {
 			return err
 		}
-		col := map[int]string{2: "package", 3: "direction"}[g]
+		col := "direction"
 		set += ", " + col + " = $3"
 		args = append(args, label)
 	}

@@ -40,6 +40,8 @@ tags:
   - name: leads
   - name: catalog
     description: Sản phẩm số, phiên bản .zip, bài học (mảng 2, QT-08)
+  - name: shop
+    description: Khách mua trên website (OTP email, cookie aud=cao-shop). Token khách gọi route quản trị bị 403 FORBIDDEN
   - name: public
     description: API công khai cho website (không đăng nhập)
   - name: pricing
@@ -952,6 +954,173 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/auth/otp/request:
+    post:
+      tags: [shop]
+      summary: Gửi mã 6 số qua email (đăng ký hoặc đăng nhập khách mua)
+      description: |
+        Mã cũ chưa dùng của email bị huỷ. Mã sống 10 phút, lưu dạng HMAC. Trả 202 như nhau dù email đã là khách hay chưa.
+        Giới hạn: 5 lần / email và 20 lần / IP trong 15 phút (429), thêm 30 lần / phút / IP cho nhóm route này.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 254, description: 'Chỉ địa chỉ, không kèm tên' }
+      responses:
+        '202':
+          description: Đã xếp mail (dev - ghi vào log worker)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent: { type: boolean }
+                  expires_in_seconds: { type: integer }
+                  message: { type: string }
+        '400':
+          description: INVALID_EMAIL
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '429':
+          description: RATE_LIMITED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/auth/otp/verify:
+    post:
+      tags: [shop]
+      summary: Nhập mã; đúng thì đặt cookie phiên khách (HttpOnly, aud=cao-shop)
+      description: |
+        Sai lần thứ 5 thì mã bị huỷ và trả 429 (D7-01). Cookie `cao_shop` (dev) / `__Host-cao_shop` (production), SameSite=Lax, Path=/.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email: { type: string, format: email }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+                name: { type: string, maxLength: 80, description: 'Tuỳ chọn, lưu khi đăng ký' }
+      responses:
+        '200':
+          description: Đã đăng nhập
+          headers:
+            Set-Cookie: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [customer]
+                properties:
+                  customer: { $ref: '#/components/schemas/Customer' }
+        '400':
+          description: INVALID_EMAIL, INVALID_NAME, INVALID_OTP (còn N lần), OTP_NOT_FOUND, OTP_EXPIRED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '429':
+          description: RATE_LIMITED (sai 5 lần)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/me:
+    get:
+      tags: [shop]
+      summary: Khách đang đăng nhập (cookie phiên khách)
+      security: [{ shopCookie: [] }]
+      responses:
+        '200':
+          description: Khách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [customer]
+                properties:
+                  customer: { $ref: '#/components/schemas/Customer' }
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/auth/logout:
+    post:
+      tags: [shop]
+      summary: Thu hồi phiên khách và xoá cookie
+      security: [{ shopCookie: [] }]
+      responses:
+        '204': { description: Đã đăng xuất }
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/portfolio-links/{id}/public:
+    put:
+      tags: [pricing]
+      summary: Bật/tắt hiện link portfolio trên landing (chỉ bật khi khách dự án đồng ý, QT-07 Q-01)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_public]
+              properties:
+                is_public: { type: boolean }
+      responses:
+        '200':
+          description: Link sau khi đổi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PortfolioLink' }
+        '400':
+          description: BAD_REQUEST
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PORTFOLIO_LINK_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/public/portfolio:
+    get:
+      tags: [public]
+      summary: Portfolio công khai cho landing (chỉ mục is_public, tối đa 60, mới nhất trước)
+      security: []
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [niche, title, url]
+                      properties:
+                        niche: { type: string }
+                        title: { type: string }
+                        url: { type: string }
   /api/v1/leads/upwork:
     post:
       tags: [leads]
@@ -1117,6 +1286,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    shopCookie:
+      type: apiKey
+      in: cookie
+      name: cao_shop
+      description: "Phiên khách mua (JWT aud=cao-shop). Production: __Host-cao_shop"
   responses:
     Unauthorized:
       description: 'INVALID_CREDENTIALS, TOKEN_EXPIRED, TOKEN_INVALID, REUSE_DETECTED, INVALID_MFA_CODE, REAUTH_REQUIRED'
@@ -1370,6 +1544,16 @@ components:
         note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
         proposal_text: { type: string, maxLength: 20000, description: 'Gate 2: proposal CEO đã sửa; trống = dùng nháp. {{PRICE}} được thay bằng giá gói' }
         manual_price_usd: { type: number, format: double, exclusiveMinimum: 0, description: 'Gate 2: giá CEO nhập tay; bắt buộc khi needs_manual_price (E4)' }
+    Customer:
+      type: object
+      required: [id, email, name, email_verified_at, last_login_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        name: { type: string }
+        email_verified_at: { type: string, format: date-time }
+        last_login_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
     ProductType:
       type: string
       enum: [plugin, skill, template, course]
@@ -1496,6 +1680,7 @@ components:
         niche: { type: string, enum: [UI Motion, VFX / Blender 3D, Real Estate, Talking Head] }
         title: { type: string, maxLength: 200 }
         url: { type: string, format: uri, maxLength: 500 }
+        is_public: { type: boolean, readOnly: true, description: 'Hiện trên landing; mặc định false' }
     PriceTier:
       type: object
       required: [name, price, includes, delivery, budget_check]

@@ -42,6 +42,15 @@ type Config struct {
 	RedditSubreddits  []string
 	FreelancerToken   string
 	FreelancerQueries []string
+
+	// Shop (QT-08). SMTP_HOST empty = dev mailbox (mail written to the worker log); required in production.
+	ShopURL      string
+	ShopTokenTTL time.Duration
+	SMTPHost     string
+	SMTPPort     string
+	SMTPUser     string
+	SMTPPass     string
+	MailFrom     string
 }
 
 func list(key, def string) []string {
@@ -98,6 +107,12 @@ func Load() (Config, error) {
 		// Q-03 (Freelancer keywords per niche) is open: one query per niche until the CEO lists them.
 		RedditSubreddits:  list("REDDIT_SUBREDDITS", "forhire,VideoEditing,motiongraphics"),
 		FreelancerQueries: list("FREELANCER_QUERIES", "motion graphics,blender 3d animation,real estate video,talking head video editing"),
+		ShopURL:           env("SHOP_URL", "http://localhost:3000"),
+		SMTPHost:          os.Getenv("SMTP_HOST"),
+		SMTPPort:          env("SMTP_PORT", "587"),
+		SMTPUser:          os.Getenv("SMTP_USER"),
+		SMTPPass:          os.Getenv("SMTP_PASS"),
+		MailFrom:          env("MAIL_FROM", "Creative Agency OS <no-reply@localhost>"),
 	}
 	defSources := "fixture"
 	if c.IsProduction() {
@@ -119,6 +134,9 @@ func Load() (Config, error) {
 	if c.S3PresignTTL, err = duration("S3_PRESIGN_TTL", "15m"); err != nil {
 		return c, err
 	}
+	if c.ShopTokenTTL, err = duration("SHOP_SESSION_TTL", "720h"); err != nil {
+		return c, err
+	}
 	var errs []error
 	for _, src := range c.LeadSources {
 		if src != "fixture" && src != "reddit" && src != "freelancer" {
@@ -127,6 +145,9 @@ func Load() (Config, error) {
 		if src == "fixture" && c.IsProduction() {
 			errs = append(errs, errors.New("LEAD_SOURCES: fixture is not allowed in production"))
 		}
+	}
+	if c.IsProduction() && c.SMTPHost == "" {
+		errs = append(errs, errors.New("SMTP_HOST is required in production (dev mailbox only in development)"))
 	}
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))

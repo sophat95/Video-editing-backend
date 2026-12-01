@@ -40,6 +40,8 @@ tags:
   - name: leads
   - name: catalog
     description: Sản phẩm số, phiên bản .zip, bài học (mảng 2, QT-08)
+  - name: agent
+    description: Electron agent trên máy dựng (token thiết bị) và quản trị máy dựng
   - name: shop
     description: Khách mua trên website (OTP email, cookie aud=cao-shop). Token khách gọi route quản trị bị 403 FORBIDDEN
   - name: payments
@@ -1562,6 +1564,402 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/register:
+    post:
+      tags: [agent]
+      summary: Agent đổi mã ghép đôi (một lần, 10 phút) lấy token thiết bị
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pairing_code, name]
+              properties:
+                pairing_code: { type: string, example: ABCD-EFGH }
+                name: { type: string, maxLength: 80 }
+                platform: { type: string }
+                agent_version: { type: string }
+      responses:
+        '201':
+          description: Token chỉ trả về một lần
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device, token]
+                properties:
+                  device: { $ref: '#/components/schemas/AgentDevice' }
+                  token: { type: string, example: agt_xxx }
+        '400':
+          description: INVALID_PAIRING_CODE, INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '429':
+          description: RATE_LIMITED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/me:
+    get:
+      tags: [agent]
+      summary: Thiết bị của token
+      security: [{ device: [] }]
+      responses:
+        '200':
+          description: Thiết bị
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device: { $ref: '#/components/schemas/AgentDevice' }
+        '401':
+          description: DEVICE_UNAUTHORIZED (chưa ghép đôi hoặc đã thu hồi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/jobs/next:
+    get:
+      tags: [agent]
+      summary: Long-poll job kế tiếp (tối đa 30 giây); lấy job thì giữ lease 15 phút
+      security: [{ device: [] }]
+      parameters:
+        - { name: wait, in: query, schema: { type: integer, minimum: 0, maximum: 30, default: 25 } }
+      responses:
+        '200':
+          description: Có job
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job]
+                properties:
+                  job: { $ref: '#/components/schemas/AgentJob' }
+        '204': { description: Không có job trong thời gian chờ }
+        '401':
+          description: DEVICE_UNAUTHORIZED (chưa ghép đôi hoặc đã thu hồi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/jobs/{id}/result:
+    post:
+      tags: [agent]
+      summary: Kết quả job; blocked = bộ chặn đường ghi từ chối (ghi audit E6)
+      security: [{ device: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [done, failed, blocked] }
+                result: { type: object }
+                error: { type: string }
+                blocked_path: { type: string }
+                reason: { type: string }
+      responses:
+        '200':
+          description: Job sau khi ghi
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job]
+                properties:
+                  job: { $ref: '#/components/schemas/AgentJob' }
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401':
+          description: DEVICE_UNAUTHORIZED (chưa ghép đôi hoặc đã thu hồi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: AGENT_JOB_STATE (job không do thiết bị này giữ)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/jobs/{id}/heartbeat:
+    post:
+      tags: [agent]
+      summary: Gia hạn lease cho job chạy lâu
+      security: [{ device: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Đã gia hạn }
+        '401':
+          description: DEVICE_UNAUTHORIZED (chưa ghép đôi hoặc đã thu hồi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: AGENT_JOB_STATE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/jobs/{id}/uploads:
+    post:
+      tags: [agent]
+      summary: Mở upload multipart (part 8 MiB) dưới prefix của job; trả URL ký cho từng part
+      security: [{ device: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      description: |
+        Key: `projects/<code>/<dir>/<file>` (job của dự án, `dir` là 01_brief..05_delivery) hoặc `agent-tests/<job>/<file>`.
+        Tên file được làm sạch, không thoát ra ngoài prefix.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentUploadInput'
+      responses:
+        '201':
+          description: URL cho từng part
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentUploadTicket'
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401':
+          description: DEVICE_UNAUTHORIZED (chưa ghép đôi hoặc đã thu hồi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: AGENT_JOB_STATE, UPLOAD_STATE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503':
+          description: STORAGE_UNAVAILABLE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/jobs/{id}/uploads/{uid}/complete:
+    post:
+      tags: [agent]
+      summary: Ghép part, server đọc lại kiểm kích thước + sha256 (D10-02)
+      security: [{ device: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: uid, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parts]
+              properties:
+                parts:
+                  type: array
+                  items:
+                    type: object
+                    required: [number, etag]
+                    properties:
+                      number: { type: integer }
+                      etag: { type: string }
+      responses:
+        '200':
+          description: File đã kiểm
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: string }
+                  size_bytes: { type: integer, format: int64 }
+                  sha256: { type: string }
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401':
+          description: DEVICE_UNAUTHORIZED (chưa ghép đôi hoặc đã thu hồi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: UPLOAD_STATE, SHA256_MISMATCH (file đã bị xoá)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503':
+          description: STORAGE_UNAVAILABLE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/agent/devices:
+    get:
+      tags: [agent]
+      summary: Máy dựng đã ghép đôi; online = gọi API trong 90 giây gần nhất
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AgentDevice' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/admin/agent/pairings:
+    post:
+      tags: [agent]
+      summary: Tạo mã ghép đôi một lần (10 phút) để nhập vào agent
+      security: [{ bearer: [] }]
+      responses:
+        '201':
+          description: Mã
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  expires_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/admin/agent/devices/{id}/revoke:
+    post:
+      tags: [agent]
+      summary: Thu hồi máy dựng; lần gọi kế tiếp của agent trả 401, job đang giữ quay lại hàng đợi
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Thiết bị
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDevice'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: DEVICE_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/agent/jobs:
+    get:
+      tags: [agent]
+      summary: 50 job gần nhất
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AgentJob' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+    post:
+      tags: [agent]
+      summary: Tạo job (hiện có test_upload, write_file, project_init; Skill 03-06 thêm sau)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [test_upload, write_file, project_init] }
+                project_id: { type: string, format: uuid, description: 'Bắt buộc với write_file, project_init' }
+                device_id: { type: string, format: uuid }
+                input: { type: object, description: 'test_upload {size_mb 1-200}; write_file {path, content}' }
+      responses:
+        '201':
+          description: Job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentJob'
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PROJECT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/agent/jobs/{id}:
+    get:
+      tags: [agent]
+      summary: Một job
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentJob'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: AGENT_JOB_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/agent/audit:
+    get:
+      tags: [agent]
+      summary: Nhật ký bảo mật agent (ghép đôi, thu hồi, chặn ghi E6), chỉ ghi thêm
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: 100 dòng gần nhất
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        device_name: { type: string, nullable: true }
+                        job_id: { type: string, nullable: true }
+                        user_email: { type: string, nullable: true }
+                        kind: { type: string, enum: [paired, revoked, write_blocked] }
+                        message: { type: string }
+                        detail: { type: object }
+                        created_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
   /api/v1/leads/upwork:
     post:
       tags: [leads]
@@ -1727,6 +2125,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    device:
+      type: http
+      scheme: bearer
+      description: 'Token thiết bị agent (agt_…), thu hồi được, không dùng được ở route CEO'
     shopCookie:
       type: apiKey
       in: cookie
@@ -1985,6 +2387,51 @@ components:
         note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
         proposal_text: { type: string, maxLength: 20000, description: 'Gate 2: proposal CEO đã sửa; trống = dùng nháp. {{PRICE}} được thay bằng giá gói' }
         manual_price_usd: { type: number, format: double, exclusiveMinimum: 0, description: 'Gate 2: giá CEO nhập tay; bắt buộc khi needs_manual_price (E4)' }
+    AgentDevice:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        platform: { type: string }
+        agent_version: { type: string }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        last_ip: { type: string, nullable: true }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        online: { type: boolean }
+    AgentJob:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [test_upload, write_file, project_init] }
+        status: { type: string, enum: [queued, running, done, failed, blocked] }
+        project_code: { type: string, nullable: true }
+        footage_path: { type: string, nullable: true, description: 'Chỉ đọc (BR-06): agent chặn mọi ghi vào đây' }
+        input: { type: object }
+        result: { type: object, nullable: true }
+        error: { type: string, nullable: true }
+        device_name: { type: string, nullable: true }
+        attempts: { type: integer }
+        lease_until: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+    AgentUploadInput:
+      type: object
+      required: [file_name, size_bytes, sha256]
+      properties:
+        dir: { type: string, enum: [01_brief, 02_assets, 03_build, 04_exports, 05_delivery] }
+        file_name: { type: string }
+        size_bytes: { type: integer, format: int64, maximum: 21474836480 }
+        sha256: { type: string }
+        content_type: { type: string }
+    AgentUploadTicket:
+      type: object
+      properties:
+        upload_id: { type: string, format: uuid }
+        key: { type: string }
+        part_size: { type: integer }
+        part_urls: { type: array, items: { type: string } }
     Order:
       type: object
       required: [id, code, product_slug, product_name, amount_vnd, received_vnd, refund_due_vnd, status, status_label, expires_at, paid_at, created_at]

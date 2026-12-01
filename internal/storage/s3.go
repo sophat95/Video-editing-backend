@@ -96,6 +96,44 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 
 var ErrNoObject = errors.New("object not found")
 
+// Multipart upload for big files sent straight from the agent (architecture §14: presigned PUT + multipart > 5 MB).
+func (c *Client) CreateMultipart(ctx context.Context, key, contentType string) (string, error) {
+	out, err := c.S3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(c.Bucket), Key: aws.String(key), ContentType: aws.String(contentType)})
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.UploadId), nil
+}
+
+func (c *Client) PresignPart(ctx context.Context, key, uploadID string, part int32) (string, error) {
+	r, err := c.Presign.PresignUploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(c.Bucket), Key: aws.String(key), UploadId: aws.String(uploadID),
+		PartNumber: aws.Int32(part)}, s3.WithPresignExpires(c.TTL))
+	if err != nil {
+		return "", err
+	}
+	return r.URL, nil
+}
+
+type Part struct {
+	Number int32
+	ETag   string
+}
+
+func (c *Client) CompleteMultipart(ctx context.Context, key, uploadID string, parts []Part) error {
+	cp := make([]types.CompletedPart, len(parts))
+	for i, p := range parts {
+		cp[i] = types.CompletedPart{PartNumber: aws.Int32(p.Number), ETag: aws.String(p.ETag)}
+	}
+	_, err := c.S3.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: aws.String(c.Bucket), Key: aws.String(key), UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: cp}})
+	return err
+}
+
+func (c *Client) AbortMultipart(ctx context.Context, key, uploadID string) error {
+	_, err := c.S3.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(c.Bucket), Key: aws.String(key), UploadId: aws.String(uploadID)})
+	return err
+}
+
 // PresignDownload signs a GET valid for ttl that makes the browser save the file under fileName.
 func (c *Client) PresignDownload(ctx context.Context, key, fileName string, ttl time.Duration) (string, error) {
 	r, err := c.Presign.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key),

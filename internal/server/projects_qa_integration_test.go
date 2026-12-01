@@ -149,7 +149,8 @@ func TestQA2_ConcurrentRunners(t *testing.T) {
 			t.Fatalf("project %s done jobs %d", id, n)
 		}
 	}
-	if n := w.count(`SELECT count(*) FROM (SELECT job_id, step FROM ai_usage WHERE job_id IS NOT NULL GROUP BY job_id, step HAVING count(*) > 1) d`); n != 0 {
+	if n := w.count(`SELECT count(*) FROM (SELECT job_id, step FROM ai_usage WHERE job_id IS NOT NULL AND project_id::text = ANY($1)
+		GROUP BY job_id, step HAVING count(*) > 1) d`, ids); n != 0 {
 		t.Fatalf("%d jobs with duplicate ai_usage", n)
 	}
 }

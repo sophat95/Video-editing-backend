@@ -94,6 +94,8 @@ func (s *Service) CreateJob(ctx context.Context, in NewJob, userID uuid.UUID) (*
 		if in.ProjectID == nil {
 			return nil, ErrBadInput
 		}
+	case "analyze_reference": // queued by Skill 03, not by hand
+		return nil, ErrBadInput
 	default:
 		return nil, ErrBadInput
 	}

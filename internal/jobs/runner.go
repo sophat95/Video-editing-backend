@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sophat95/Video-editing-backend/internal/direction"
 	"github.com/sophat95/Video-editing-backend/internal/gate"
 	"github.com/sophat95/Video-editing-backend/internal/pricing"
 	"github.com/sophat95/Video-editing-backend/internal/project"
@@ -32,8 +33,11 @@ type Runner struct {
 // option_count, suspicious) so the decision code and the web treat it like any report.
 type DBSkill func(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in skills.Input) (any, []skills.Usage, error)
 
-func DefaultDBSkills() map[string]DBSkill {
-	return map[string]DBSkill{"skill_02": pricing.Skill{}.Run}
+func DefaultDBSkills() map[string]DBSkill { return DBSkills("auto", 9) }
+
+// DBSkills: skill03Mode "agent" (production: always wait for the editing PC) or "auto" (use it when one is paired).
+func DBSkills(skill03Mode string, visionFrames int) map[string]DBSkill {
+	return map[string]DBSkill{"skill_02": pricing.Skill{}.Run, "skill_03": direction.Skill{Mode: skill03Mode, MaxFrames: visionFrames}.Run}
 }
 
 // RunOnce processes at most one queued job. It returns false when the queue is empty.
@@ -92,10 +96,18 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 	var specs []byte
 	var budget *float64
 	var pkg, dir *string
-	if err := tx.QueryRow(ctx, `SELECT code, client, niche, job, budget_usd::float8, status, package, direction, client_specs
-		FROM projects WHERE id = $1 FOR UPDATE`, projectID).Scan(&in.Code, &in.Client, &in.Niche, &in.Job, &budget, &status, &pkg, &dir, &specs); err != nil {
+	var footage, ref *string
+	if err := tx.QueryRow(ctx, `SELECT code, client, niche, job, budget_usd::float8, status, package, direction, client_specs, footage_path, reference_path
+		FROM projects WHERE id = $1 FOR UPDATE`, projectID).Scan(&in.Code, &in.Client, &in.Niche, &in.Job, &budget, &status, &pkg, &dir, &specs, &footage, &ref); err != nil {
 		return err
 	}
+	if footage != nil {
+		in.FootagePath = *footage
+	}
+	if ref != nil {
+		in.ReferencePath = *ref
+	}
+	in.JobID, in.Payload = jobID, payload
 	if !gate.JobAllowed(kind, status) {
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'rejected', error = $2, finished_at = clock_timestamp() WHERE id = $1`, jobID,
 			fmt.Sprintf("project is %s", status)); err != nil {
@@ -142,6 +154,28 @@ func (r Runner) process(ctx context.Context, tx pgx.Tx, run func(string, skills.
 			projectID, jobID, u.Provider, u.Model, u.Step, u.TokensIn, u.TokensOut, u.CostUSD); err != nil {
 			return err
 		}
+	}
+	var wait *skills.Wait
+	if errors.As(runErr, &wait) { // the Skill continues later (agent / AI step); nothing is presented yet
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = $2 WHERE id = $1`, jobID, wait.Status); err != nil {
+			return err
+		}
+		if wait.Msg != "" {
+			if err := project.LogEvent(ctx, tx, projectID, "waiting", "worker", wait.Msg, map[string]any{"job_id": jobID, "kind": kind}); err != nil {
+				return err
+			}
+		}
+		return tx.Commit(ctx)
+	}
+	var stepErr *skills.StepError
+	if errors.As(runErr, &stepErr) { // not the AI: say what went wrong, the CEO fixes it and retries
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = clock_timestamp() WHERE id = $1`, jobID, stepErr.Msg); err != nil {
+			return err
+		}
+		if err := project.LogEvent(ctx, tx, projectID, "skill_error", "worker", stepErr.Msg, map[string]any{"job_id": jobID, "kind": kind}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if runErr != nil { // E7: stop this step, keep earlier results, log it
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'failed', error = $2, finished_at = clock_timestamp() WHERE id = $1`, jobID, runErr.Error()); err != nil {
@@ -204,6 +238,13 @@ func safeDBRun(ctx context.Context, f DBSkill, tx pgx.Tx, projectID uuid.UUID, i
 		return nil, nil, err
 	}
 	rep, u, err = f(ctx, sp, projectID, in)
+	var wait *skills.Wait
+	if errors.As(err, &wait) { // a waiting Skill keeps what it wrote (e.g. the agent job it queued)
+		if cerr := sp.Commit(ctx); cerr != nil {
+			return nil, u, cerr
+		}
+		return nil, u, err
+	}
 	if err != nil {
 		_ = sp.Rollback(ctx)
 		return nil, u, err

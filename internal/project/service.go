@@ -52,7 +52,7 @@ type Service struct {
 // rejectQueuedJobs skips jobs a worker has already locked: the worker locks job then project, so waiting on
 // them here (project already locked) would deadlock. The worker then sees the closed status and rejects the job.
 const rejectQueuedJobs = `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = clock_timestamp()
-	WHERE id IN (SELECT id FROM jobs WHERE project_id = $1 AND status = 'queued' FOR UPDATE SKIP LOCKED)`
+	WHERE id IN (SELECT id FROM jobs WHERE project_id = $1 AND status IN ('queued', 'waiting', 'ai') FOR UPDATE SKIP LOCKED)`
 
 // maxBudgetUSD is the largest value budget_usd NUMERIC(10,2) can hold.
 const maxBudgetUSD = 99_999_999.99
@@ -102,7 +102,7 @@ const projectCols = `p.id, p.code, p.client, p.niche, p.job, p.budget_usd::float
 	p.footage_path, p.reference_path, p.closed_reason, p.created_at, p.updated_at,
 	COALESCE((SELECT max(attempt) FROM gate_reports r WHERE r.project_id = p.id AND r.gate = CASE p.status
 		WHEN 'g1' THEN 1 WHEN 'g2' THEN 2 WHEN 'g3' THEN 3 WHEN 'g4' THEN 4 WHEN 'g5' THEN 5 WHEN 'g6' THEN 6 ELSE 0 END), 0),
-	EXISTS (SELECT 1 FROM jobs j WHERE j.project_id = p.id AND j.status IN ('queued', 'running'))`
+	EXISTS (SELECT 1 FROM jobs j WHERE j.project_id = p.id AND j.status IN ('queued', 'running', 'waiting', 'ai'))`
 
 func scanProject(row pgx.Row) (*Project, error) {
 	p := &Project{}
@@ -156,6 +156,9 @@ func (s *Service) LatestReport(ctx context.Context, id uuid.UUID, g int) (*Repor
 		Scan(&r.ID, &r.Gate, &r.Attempt, &r.Payload, &r.DecidedAt, &r.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		r.Payload = s.withImageURLs(ctx, r.Payload)
 	}
 	return r, err
 }

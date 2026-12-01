@@ -244,6 +244,11 @@ func (s *Service) Finish(ctx context.Context, d *Device, jobID uuid.UUID, in Res
 	if tag.RowsAffected() == 0 {
 		return nil, ErrJobState
 	}
+	// A Skill job waiting for this agent job (Skill 03) goes back to the queue, whatever the outcome.
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'queued' WHERE status = 'waiting'
+		AND id = (SELECT (input->>'resume_job_id')::uuid FROM agent_jobs WHERE id = $1 AND input ? 'resume_job_id')`, jobID); err != nil {
+		return nil, err
+	}
 	if in.Status == "blocked" {
 		msg := fmt.Sprintf("Chặn ghi (E6): %s", in.BlockedPath)
 		if err := s.audit(ctx, txExec{tx}, &d.ID, &jobID, nil, "write_blocked", msg, map[string]any{"path": in.BlockedPath, "reason": in.Reason}); err != nil {

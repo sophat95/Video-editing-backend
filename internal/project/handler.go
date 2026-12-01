@@ -218,6 +218,27 @@ func (h Handler) Proposal(c *gin.Context) {
 	c.JSON(http.StatusOK, pr)
 }
 
+// Retry runs the failed Skill of the open Gate again, optionally with corrected paths (Skill 03 E2/E3).
+func (h Handler) Retry(c *gin.Context) {
+	id, ok := h.id(c)
+	if !ok {
+		return
+	}
+	var in RetryInput
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&in); err != nil {
+			httpx.Abort(c, httpx.ErrBadRequest)
+			return
+		}
+	}
+	p, err := h.Svc.Retry(c.Request.Context(), id, in, actor(c))
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
 // Routes: reads need an MFA session; anything that changes a project also needs a fresh credential check.
 func (h Handler) Routes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	p := g.Group("/projects")
@@ -231,4 +252,5 @@ func (h Handler) Routes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	p.POST("/:id/gates/:gate/decision", fresh, h.Decide)
 	p.POST("/:id/client-response", fresh, h.ClientResponse)
 	p.POST("/:id/cancel", fresh, h.Cancel)
+	p.POST("/:id/retry", fresh, h.Retry)
 }

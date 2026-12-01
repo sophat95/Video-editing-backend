@@ -84,14 +84,33 @@ func Match(pbs []Playbook, ref *Reference, niche string) []Pick {
 
 // Direction is one of the two Gate 3 options.
 type Direction struct {
-	Title    string
-	Idea     string
-	Lesson   string // "Khóa – Bài" or "không khớp khóa học"
-	Pace     string
-	Fonts    string
-	Color    string
-	Software string
-	Flow     string // speed_edit | master_craft
+	Title    string `json:"title"`
+	Idea     string `json:"-"`
+	Lesson   string `json:"lesson"` // "Khóa – Bài" or "không khớp khóa học"
+	Pace     string `json:"-"`
+	Fonts    string `json:"fonts"`
+	Color    string `json:"color"`
+	Software string `json:"software"`
+	Flow     string `json:"flow"` // speed_edit | master_craft
+	// Music brief for Skill 04 (QT-05 step 3): BPM from the lesson, else from the reference pace; mood from the niche.
+	BPM  int    `json:"bpm"`
+	Mood string `json:"mood"`
+}
+
+// NicheMood is the default music mood per niche (QT-05 §10 moods; the CEO changes it with "yêu cầu sửa").
+var NicheMood = map[string]string{"UI Motion": "Hopeful", "VFX / Blender 3D": "Epic", "Real Estate": "Calm", "Talking Head": "Inspiring"}
+
+// musicBPM: a cut every ~3 beats on the reference pace (20 cuts/min → 120 BPM); Master-Craft runs ~25 BPM slower.
+func musicBPM(ref *Reference, flow string) int {
+	base := 110
+	if ref != nil && ref.CutsPerMin > 0 {
+		base = int(ref.CutsPerMin*6 + 0.5)
+	}
+	clamp := func(v, lo, hi int) int { return max(lo, min(hi, v)) }
+	if flow == "master_craft" {
+		return clamp(base-25, 70, 130)
+	}
+	return clamp(base, 80, 140)
 }
 
 var FlowLabels = map[string]string{"speed_edit": "Speed-Edit (AI dựng 80%)", "master_craft": "Master-Craft (AI làm nền, CEO tinh chỉnh 3D/VFX)"}
@@ -142,6 +161,7 @@ func Directions(picks []Pick, ref *Reference, niche, changeNote string) [2]Direc
 			}
 			if p.BPM != nil {
 				pace += fmt.Sprintf(", nhạc %d BPM", *p.BPM)
+				d.BPM = *p.BPM
 			}
 			d.Pace = pace + " (video mẫu: " + refPace + ")"
 			d.Idea = "Theo công thức của bài học: " + picks[i].Why
@@ -163,6 +183,13 @@ func Directions(picks []Pick, ref *Reference, niche, changeNote string) [2]Direc
 		}
 		if changeNote != "" {
 			d.Idea += ". Đã chỉnh theo yêu cầu: " + changeNote
+		}
+		if d.BPM == 0 {
+			d.BPM = musicBPM(ref, d.Flow)
+		}
+		d.Mood = NicheMood[niche]
+		if d.Mood == "" {
+			d.Mood = "Hopeful"
 		}
 		out[i] = d
 	}

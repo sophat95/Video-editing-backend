@@ -40,8 +40,12 @@ type dirEnv struct {
 
 func newDirEnv(t *testing.T) *dirEnv {
 	a := newAgentEnv(t)
-	if _, err := a.d.DB.Exec(context.Background(), `DELETE FROM style_playbooks`); err != nil { // D11-06 starts from an empty table
-		t.Fatal(err)
+	// D11-06 starts from an empty table; Skill and agent jobs left by an earlier (failed) run must not leak in here.
+	for _, q := range []string{`DELETE FROM style_playbooks`, `UPDATE jobs SET status = 'rejected' WHERE status IN ('queued', 'waiting', 'ai', 'running')`,
+		`UPDATE agent_jobs SET status = 'failed', lease_until = NULL WHERE status IN ('queued', 'running')`} {
+		if _, err := a.d.DB.Exec(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
 	}
 	tok, _ := a.pair("KHOA-PC")
 	r := direction.AIRunner{DB: a.d.DB, Files: a.store, Transcribe: ai.Fake{}, Describe: ai.Fake{}, Simulated: true, MaxFrames: 9,

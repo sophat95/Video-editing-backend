@@ -400,6 +400,7 @@ paths:
       description: |
         Chỉ nhận khi dự án ở `client`. `agree` → lưu footage/reference/thông số, chuyển `g3` và xếp Skill 03.
         `decline` → chuyển `closed` ("Khách từ chối"). `client_specs` chỉ giữ các khoá `ratio`, `resolution`, `language` (≤ 40 ký tự).
+        `figma_url` (không bắt buộc, dùng ở Skill 04 cho ngách UI Motion) được lưu vào `client_specs.figma_url`.
       security: [{ bearer: [] }]
       parameters:
         - $ref: '#/components/parameters/ProjectID'
@@ -428,7 +429,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
         '422':
-          description: 'FOOTAGE_REQUIRED (agree mà thiếu footage_path), INVALID_PATH (không phải đường dẫn tuyệt đối hoặc chứa "..")'
+          description: 'FOOTAGE_REQUIRED (agree mà thiếu footage_path), INVALID_PATH (không phải đường dẫn tuyệt đối hoặc chứa ".."), INVALID_FIGMA_URL (không phải link figma.com/design|file|proto)'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
@@ -2013,7 +2014,7 @@ paths:
         '403': { $ref: '#/components/responses/MFASetupRequired' }
     post:
       tags: [agent]
-      summary: Tạo job (hiện có test_upload, write_file, project_init; Skill 03-06 thêm sau)
+      summary: Tạo job tay (test_upload, write_file, project_init, index_library); job của Skill 03-04 do Skill tạo
       security: [{ bearer: [] }]
       requestBody:
         required: true
@@ -2023,7 +2024,7 @@ paths:
               type: object
               required: [kind]
               properties:
-                kind: { type: string, enum: [test_upload, write_file, project_init] }
+                kind: { type: string, enum: [test_upload, write_file, project_init, index_library], description: 'index_library: quét lại kho 4TB trên máy dựng (không gắn dự án)' }
                 project_id: { type: string, format: uuid, description: 'Bắt buộc với write_file, project_init' }
                 device_id: { type: string, format: uuid }
                 input: { type: object, description: 'test_upload {size_mb 1-200}; write_file {path, content}' }
@@ -2424,7 +2425,7 @@ components:
         status:
           type: string
           enum: [queued, running, waiting, ai, done, failed, rejected]
-          description: '`waiting` = chờ máy dựng (agent), `ai` = đang bóc băng/phân tích hình trên máy chủ'
+          description: '`waiting` = chờ máy dựng (agent), `ai` = bước máy chủ ngoài transaction (Skill 03: Whisper/Vision; Skill 04: lấy frame Figma)'
         message: { type: string, nullable: true, description: 'Lời nhắn của worker khi waiting / ai / failed' }
     StylePlaybookInput:
       type: object
@@ -2481,14 +2482,19 @@ components:
           items: { $ref: '#/components/schemas/ReportSection' }
         option_count: { type: integer, description: 'Số phương án hợp lệ cho select_option (0 nếu Gate không chọn phương án)' }
         suspicious: { type: string, description: 'Có khi phát hiện câu lệnh lạ trong nội dung AI đọc (E1)' }
+        data:
+          type: object
+          additionalProperties: true
+          description: 'Dữ liệu máy đọc cho Skill sau (Gate 3: `directions[]` gồm flow, bpm, mood, software... Skill 04 đọc theo phương án CEO chọn). Web bỏ qua'
     ReportSection:
       type: object
       required: [type, title]
       description: |
         `kv`: `rows` là các cặp [nhãn, giá trị]. `table`: `cols` + `rows`. `options`: `options`.
-        `text` và `notice`: `text`. `image`: `key` (object trên kho) + `url` (link tải tạm, có khi đọc báo cáo).
+        `text` và `notice`: `text`. `image`: `key` (object trên kho) + `url` (link tải tạm, có khi đọc báo cáo). `audio`: bản nghe thử 30 giây (Gate 4), `key` + `url` + `text`.
+        `text` có thể kèm `key` + `url` (file đính kèm, vd. `asset_list.md`).
       properties:
-        type: { type: string, enum: [kv, table, options, text, notice, image] }
+        type: { type: string, enum: [kv, table, options, text, notice, image, audio] }
         title: { type: string }
         rows:
           type: array
@@ -2576,7 +2582,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference], description: 'analyze_reference do Skill 03 tạo' }
+        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets], description: 'analyze_reference do Skill 03 tạo, gather_assets do Skill 04 tạo' }
         status: { type: string, enum: [queued, running, done, failed, blocked] }
         project_code: { type: string, nullable: true }
         footage_path: { type: string, nullable: true, description: 'Chỉ đọc (BR-06): agent chặn mọi ghi vào đây' }
@@ -2871,6 +2877,7 @@ components:
         answer: { type: string, enum: [agree, decline] }
         footage_path: { type: string, description: 'Bắt buộc khi agree; đường dẫn tuyệt đối trên máy dựng' }
         reference_path: { type: string, description: 'Tuỳ chọn; đường dẫn tuyệt đối' }
+        figma_url: { type: string, maxLength: 500, description: 'Link Figma (https://www.figma.com/design/<mã>/...) cho Skill 04, chỉ ngách UI Motion' }
         client_specs:
           type: object
           properties:

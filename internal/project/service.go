@@ -483,7 +483,14 @@ type ClientResponseInput struct {
 	FootagePath   string            `json:"footage_path"`
 	ReferencePath string            `json:"reference_path"`
 	Specs         map[string]string `json:"client_specs"`
+	// FigmaURL: UI Motion jobs export frames at Skill 04 (QT-05 step 9). Kept in client_specs["figma_url"].
+	FigmaURL string `json:"figma_url"`
 }
+
+var (
+	figmaURL       = regexp.MustCompile(`^https://(www\.)?figma\.com/(design|file|proto)/[A-Za-z0-9]{10,64}(/[^\s<>"]*)?$`)
+	ErrBadFigmaURL = httpx.New(http.StatusUnprocessableEntity, "INVALID_FIGMA_URL", "Link Figma phải có dạng https://www.figma.com/design/<mã file>/...")
+)
 
 var absPath = regexp.MustCompile(`^([A-Za-z]:[\\/]|/)[^\x00<>|"?*]*$`)
 
@@ -514,6 +521,13 @@ func (s *Service) ClientResponse(ctx context.Context, id uuid.UUID, in ClientRes
 		if v := strings.TrimSpace(in.Specs[k]); v != "" && len(v) <= 40 {
 			specs[k] = v
 		}
+	}
+	if f := strings.TrimSpace(in.FigmaURL); agree && f != "" {
+		if len(f) > 500 || !figmaURL.MatchString(f) {
+			s.rejected(ctx, id, "client_response", ErrBadFigmaURL, who)
+			return nil, ErrBadFigmaURL
+		}
+		specs["figma_url"] = f
 	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {

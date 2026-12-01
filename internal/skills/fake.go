@@ -35,6 +35,8 @@ type Report struct {
 	Sections     []Section `json:"sections"`
 	OptionCount  int       `json:"option_count"`
 	Suspicious   string    `json:"suspicious,omitempty"`
+	// Data is machine-readable output a later Skill reads (Skill 03 → directions for Skill 04). The web ignores it.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 type Usage struct {

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -91,14 +92,21 @@ func normalizeCode(c string) string {
 // Subdirectories of a project folder (QT-01 §10); an upload names one of them.
 var ProjectDirs = []string{"01_brief", "02_assets", "03_build", "04_exports", "05_delivery"}
 
+// validDir: one of the 5 project folders, optionally with one plain subfolder (02_assets/previews).
 func validDir(d string) bool {
+	top, sub, hasSub := strings.Cut(d, "/")
+	if hasSub && !subDir.MatchString(sub) {
+		return false
+	}
 	for _, x := range ProjectDirs {
-		if x == d {
+		if x == top {
 			return true
 		}
 	}
 	return false
 }
+
+var subDir = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 
 // safeName keeps a file name to [A-Za-z0-9._-], no leading dot.
 func safeName(n string) string {

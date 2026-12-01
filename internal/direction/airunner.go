@@ -47,7 +47,7 @@ func (r AIRunner) Recover(ctx context.Context) error {
 func (r AIRunner) RunNext(ctx context.Context) (bool, error) {
 	var jobID, projectID uuid.UUID
 	var payload []byte
-	err := r.DB.QueryRow(ctx, `UPDATE jobs SET status = 'running' WHERE id = (SELECT id FROM jobs WHERE status = 'ai' ORDER BY created_at
+	err := r.DB.QueryRow(ctx, `UPDATE jobs SET status = 'running' WHERE id = (SELECT id FROM jobs WHERE status = 'ai' AND kind = 'skill_03' ORDER BY created_at
 		FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id, project_id, payload`).Scan(&jobID, &projectID, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

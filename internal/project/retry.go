@@ -87,9 +87,9 @@ func (s *Service) Retry(ctx context.Context, id uuid.UUID, in RetryInput, who Ac
 	return s.Get(ctx, id)
 }
 
-// withImageURLs adds a short-lived download link to every image section (moodboard) of a report payload.
+// withImageURLs adds a short-lived download link to every report section that names a stored file (key).
 func (s *Service) withImageURLs(ctx context.Context, payload json.RawMessage) json.RawMessage {
-	if s.Store == nil || !strings.Contains(string(payload), `"image"`) {
+	if s.Store == nil || !strings.Contains(string(payload), `"key"`) {
 		return payload
 	}
 	var m map[string]any
@@ -99,7 +99,7 @@ func (s *Service) withImageURLs(ctx context.Context, payload json.RawMessage) js
 	secs, _ := m["sections"].([]any)
 	for _, x := range secs {
 		sec, _ := x.(map[string]any)
-		if sec == nil || sec["type"] != "image" {
+		if sec == nil { // image (moodboard), audio (Gate 4 previews), text with a file (asset_list.md)
 			continue
 		}
 		if key, _ := sec["key"].(string); key != "" {

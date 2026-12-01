@@ -36,7 +36,7 @@ func (s *Service) Retry(ctx context.Context, id uuid.UUID, in RetryInput, who Ac
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+` FROM projects p WHERE p.id = $1 FOR UPDATE OF p`, id))
+	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+projectFrom+` WHERE p.id = $1 FOR UPDATE OF p`, id))
 	if err != nil {
 		return nil, err
 	}

@@ -50,6 +50,8 @@ tags:
     description: API công khai cho website (không đăng nhập)
   - name: pricing
     description: Bảng giá, link portfolio và proposal Gate 2 (Skill 02, QT-03)
+  - name: direction
+    description: Sổ tay phong cách (playbook bài học) cho Skill 03 đạo diễn sáng tạo (QT-04)
 paths:
   /api/v1/health:
     get:
@@ -457,6 +459,44 @@ paths:
         '404': { $ref: '#/components/responses/ProjectNotFound' }
         '409':
           description: PROJECT_FINAL (dự án đã Hoàn tất hoặc Đóng)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/projects/{id}/retry:
+    post:
+      tags: [projects]
+      summary: Chạy lại Skill vừa lỗi của Gate đang mở (cần phiên mới)
+      description: |
+        Dùng khi `last_job.status = failed` (vd. Skill 03 E2/E3: máy dựng không đọc được footage hoặc video mẫu).
+        Với Skill 03 có thể gửi đường dẫn đã sửa; để trống = giữ nguyên. Lời nhắn "yêu cầu sửa" trước đó được giữ.
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                footage_path: { type: string, description: 'Đường dẫn tuyệt đối trên máy dựng (chỉ Skill 03)' }
+                reference_path: { type: string, description: 'Đường dẫn tuyệt đối video mẫu (chỉ Skill 03)' }
+      responses:
+        '200':
+          description: Job mới đã vào hàng đợi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
+        '409':
+          description: NOTHING_TO_RETRY (Skill đang chạy / chờ, hoặc job cuối không lỗi)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '422':
+          description: INVALID_PATH (không phải đường dẫn tuyệt đối, chứa "..", hoặc gửi đường dẫn cho Skill khác Skill 03)
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
@@ -1860,6 +1900,101 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/style-playbooks:
+    get:
+      tags: [direction]
+      summary: Danh sách bài học trong sổ tay phong cách
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/StylePlaybook' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+    post:
+      tags: [direction]
+      summary: Thêm bài học (khóa + bài là duy nhất)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StylePlaybookInput' }
+      responses:
+        '201':
+          description: Đã thêm
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StylePlaybook' }
+        '400':
+          description: INVALID_PLAYBOOK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '409':
+          description: PLAYBOOK_TAKEN
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/style-playbooks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [direction]
+      summary: Sửa bài học
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StylePlaybookInput' }
+      responses:
+        '200':
+          description: Đã lưu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StylePlaybook' }
+        '400':
+          description: INVALID_PLAYBOOK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: PLAYBOOK_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: PLAYBOOK_TAKEN
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+    delete:
+      tags: [direction]
+      summary: Xóa bài học
+      security: [{ bearer: [] }]
+      responses:
+        '204': { description: Đã xóa }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: PLAYBOOK_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/admin/agent/jobs:
     get:
       tags: [agent]
@@ -2253,7 +2388,7 @@ components:
     Project:
       type: object
       required: [id, code, client, niche, job, budget_usd, status, status_label, open_gate, package, direction, client_specs,
-        footage_path, reference_path, closed_reason, attempt, report_pending, created_at, updated_at]
+        footage_path, reference_path, closed_reason, attempt, report_pending, last_job, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         code: { type: string, example: 2026-11_Acme }
@@ -2274,9 +2409,45 @@ components:
         reference_path: { type: string, nullable: true }
         closed_reason: { type: string, nullable: true }
         attempt: { type: integer, description: 'Lần trình mới nhất của Gate ứng với trạng thái hiện tại, 0 nếu chưa có' }
-        report_pending: { type: boolean, description: 'Có job đang queued/running (Skill đang chạy)' }
+        report_pending: { type: boolean, description: 'Có job đang queued/running/waiting/ai (Skill đang chạy)' }
+        last_job:
+          allOf: [{ $ref: '#/components/schemas/ProjectJob' }]
+          nullable: true
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    ProjectJob:
+      type: object
+      required: [kind, status, message]
+      description: Job Skill mới nhất của dự án
+      properties:
+        kind: { type: string, example: skill_03 }
+        status:
+          type: string
+          enum: [queued, running, waiting, ai, done, failed, rejected]
+          description: '`waiting` = chờ máy dựng (agent), `ai` = đang bóc băng/phân tích hình trên máy chủ'
+        message: { type: string, nullable: true, description: 'Lời nhắn của worker khi waiting / ai / failed' }
+    StylePlaybookInput:
+      type: object
+      required: [course, lesson]
+      properties:
+        course: { type: string, maxLength: 120 }
+        lesson: { type: string, maxLength: 120 }
+        niche: { type: string, nullable: true, enum: [UI Motion, VFX / Blender 3D, Real Estate, Talking Head] }
+        bpm: { type: integer, nullable: true, minimum: 40, maximum: 220 }
+        cuts_per_min: { type: number, nullable: true, minimum: 0, maximum: 300 }
+        flow: { type: string, enum: [speed_edit, master_craft], default: speed_edit }
+        fonts: { type: string, maxLength: 200 }
+        software: { type: string, maxLength: 200 }
+        lut: { type: string, maxLength: 200 }
+        notes: { type: string, maxLength: 2000 }
+    StylePlaybook:
+      allOf:
+        - $ref: '#/components/schemas/StylePlaybookInput'
+        - type: object
+          required: [id, niche, bpm, cuts_per_min, flow, fonts, software, lut, notes, updated_at]
+          properties:
+            id: { type: string, format: uuid }
+            updated_at: { type: string, format: date-time }
     ProjectDetail:
       type: object
       required: [project, report, allowed_actions]
@@ -2315,9 +2486,9 @@ components:
       required: [type, title]
       description: |
         `kv`: `rows` là các cặp [nhãn, giá trị]. `table`: `cols` + `rows`. `options`: `options`.
-        `text` và `notice`: `text`.
+        `text` và `notice`: `text`. `image`: `key` (object trên kho) + `url` (link tải tạm, có khi đọc báo cáo).
       properties:
-        type: { type: string, enum: [kv, table, options, text, notice] }
+        type: { type: string, enum: [kv, table, options, text, notice, image] }
         title: { type: string }
         rows:
           type: array
@@ -2338,6 +2509,8 @@ components:
                 type: array
                 items: { type: string }
         text: { type: string }
+        key: { type: string }
+        url: { type: string }
     Decision:
       type: object
       required: [gate, attempt, action, option_index, note, ip, created_at]
@@ -2403,7 +2576,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [test_upload, write_file, project_init] }
+        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference], description: 'analyze_reference do Skill 03 tạo' }
         status: { type: string, enum: [queued, running, done, failed, blocked] }
         project_code: { type: string, nullable: true }
         footage_path: { type: string, nullable: true, description: 'Chỉ đọc (BR-06): agent chặn mọi ghi vào đây' }

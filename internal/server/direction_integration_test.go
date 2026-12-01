@@ -134,6 +134,12 @@ func (e *dirEnv) aiStep() {
 	}
 }
 
+func (e *dirEnv) lastJob(id string) map[string]any {
+	e.t.Helper()
+	lj, _ := e.do(e.c, "GET", "/api/v1/projects/"+id, e.token, nil).Body["project"].(map[string]any)["last_job"].(map[string]any)
+	return lj
+}
+
 func (e *dirEnv) gate3(id string) map[string]any {
 	e.t.Helper()
 	r := e.do(e.c, "GET", "/api/v1/projects/"+id+"/gates/3", e.token, nil)
@@ -166,6 +172,9 @@ func TestD11_DirectionWithAgent(t *testing.T) {
 	if s := e.jobStatus(id); s != "waiting" {
 		t.Fatalf("skill_03 must wait for the agent, got %s", s)
 	}
+	if lj := e.lastJob(id); lj["kind"] != "skill_03" || lj["status"] != "waiting" || !strings.Contains(fmt.Sprint(lj["message"]), "Chờ máy dựng") {
+		t.Fatalf("last_job while waiting: %v", lj)
+	}
 	e.drain()
 	e.drain()
 	if n := e.count(`SELECT count(*) FROM agent_jobs WHERE project_id = $1`, id); n != 1 {
@@ -193,6 +202,9 @@ func TestD11_DirectionWithAgent(t *testing.T) {
 	e.drain()
 	if e.status(id) != "g3" || e.jobStatus(id) != "done" {
 		t.Fatalf("status %s job %s", e.status(id), e.jobStatus(id))
+	}
+	if lj := e.lastJob(id); lj["status"] != "done" || lj["message"] != nil {
+		t.Fatalf("last_job when done: %v", lj)
 	}
 	rep := e.gate3(id)
 	txt := fmt.Sprint(rep["payload"])
@@ -277,6 +289,9 @@ func TestD11_AgentFailureAndRetry(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM project_events WHERE project_id = $1 AND kind = 'skill_error'`, id); n != 1 {
 		t.Fatal("skill_error event missing")
+	}
+	if lj := e.lastJob(id); lj["status"] != "failed" || !strings.Contains(fmt.Sprint(lj["message"]), "Không tìm thấy thư mục footage") {
+		t.Fatalf("last_job after failure: %v", lj)
 	}
 	if r := e.do(e.c, "POST", "/api/v1/projects/"+id+"/retry", e.token, map[string]any{"footage_path": "relative/path"}); r.Status != 422 || errCode(r) != "INVALID_PATH" {
 		t.Fatalf("relative path: %d %v", r.Status, r.Body)

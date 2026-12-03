@@ -359,6 +359,7 @@ paths:
         lưu bản cuối vào DB + MinIO `projects/<code>/05_delivery/proposal_final.md` rồi chuyển sang chờ khách. Không gửi gì cho khách (BR-07).
       security: [{ bearer: [] }]
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/ProjectID'
         - $ref: '#/components/parameters/Gate'
       requestBody:
@@ -2028,6 +2029,7 @@ paths:
         S3 `approve`: lưu mô tả (`drafts.page`), sản phẩm vẫn Nháp. S4/S5 `approve`: ghi nhận. `request_changes` cần `note`, trình lại lần kế.
       security: [{ bearer: [] }]
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - name: id
           in: path
           required: true
@@ -2134,6 +2136,7 @@ paths:
       summary: CEO đánh dấu đã tự gửi follow-up (cần phiên mới)
       security: [{ bearer: [] }]
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - name: id
           in: path
           required: true
@@ -2449,6 +2452,7 @@ paths:
         `cancel` bỏ qua lần quét; các kèo đã trình không xuất hiện lại (BR-06).
       security: [{ bearer: [] }]
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/ScanID'
       requestBody:
         required: true
@@ -2490,6 +2494,16 @@ components:
       required: true
       description: UUID lần quét (không phải UUID → 404 SCAN_NOT_FOUND)
       schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Tuỳ chọn, cho mọi POST/PUT/DELETE của CEO (app điện thoại gửi khi bấm duyệt, D16-04). Cùng khoá trong 24 giờ → trả lại
+        đúng câu trả lời lần đầu (header `Idempotent-Replayed: true`), không chạy lại. Lần đầu chưa xong → 409 IDEMPOTENCY_IN_PROGRESS.
+        Cùng khoá trên đường dẫn khác hoặc khoá sai dạng (8-100 ký tự chữ, số, - _) → 400 INVALID_IDEMPOTENCY_KEY.
+        Câu trả lời 5xx, 401, 403, 429 không được giữ, nên gửi lại được sau khi xử lý nguyên nhân.
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{8,100}$' }
     ProjectID:
       name: id
       in: path

@@ -253,4 +253,29 @@ func (h Handler) Routes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	p.POST("/:id/client-response", fresh, h.ClientResponse)
 	p.POST("/:id/cancel", fresh, h.Cancel)
 	p.POST("/:id/retry", fresh, h.Retry)
+	g.GET("/reminders", h.Reminders)
+	g.POST("/reminders/:id/done", fresh, h.ReminderDone)
+}
+
+// Reminders: ?due=today lists what is due now (Cần làm hôm nay); without it, every open reminder.
+func (h Handler) Reminders(c *gin.Context) {
+	items, err := h.Svc.Reminders(c.Request.Context(), c.Query("due") == "today")
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (h Handler) ReminderDone(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.Abort(c, ErrReminderNotFound)
+		return
+	}
+	if err := h.Svc.ReminderDone(c.Request.Context(), id, actor(c)); err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

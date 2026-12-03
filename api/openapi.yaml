@@ -1938,6 +1938,47 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/reminders:
+    get:
+      tags: [projects]
+      summary: Việc cần nhắc (follow-up 48 giờ sau Gate 6)
+      description: '`due=today`: chỉ việc đã tới hạn (màn Cần làm hôm nay). Không có: mọi việc chưa xong.'
+      security: [{ bearer: [] }]
+      parameters:
+        - name: due
+          in: query
+          schema: { type: string, enum: [today] }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Reminder' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/reminders/{id}/done:
+    post:
+      tags: [projects]
+      summary: CEO đánh dấu đã tự gửi follow-up (cần phiên mới)
+      security: [{ bearer: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Đã xong, mục rời Cần làm hôm nay }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: REMINDER_NOT_FOUND (không có hoặc đã xong)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/style-playbooks:
     get:
       tags: [direction]
@@ -2453,6 +2494,19 @@ components:
           nullable: true
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    Reminder:
+      type: object
+      required: [id, project_id, project_code, client, kind, text, due_at, done_at, due]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        project_code: { type: string }
+        client: { type: string }
+        kind: { type: string, enum: [follow_up_48h] }
+        text: { type: string, description: Nháp follow-up bản cuối (CEO tự gửi) }
+        due_at: { type: string, format: date-time }
+        done_at: { type: string, format: date-time, nullable: true }
+        due: { type: boolean }
     ProjectJob:
       type: object
       required: [kind, status, message]
@@ -2528,10 +2582,10 @@ components:
       required: [type, title]
       description: |
         `kv`: `rows` là các cặp [nhãn, giá trị]. `table`: `cols` + `rows`. `options`: `options`.
-        `text` và `notice`: `text`. `image`: `key` (object trên kho) + `url` (link tải tạm, có khi đọc báo cáo). `audio`: bản nghe thử 30 giây (Gate 4), `key` + `url` + `text`.
+        `text` và `notice`: `text`. `image`: `key` (object trên kho) + `url` (link tải tạm, có khi đọc báo cáo). `audio`: bản nghe thử 30 giây (Gate 4), `key` + `url` + `text`. `video`: clip demo 15 giây (Gate 6). `draft`: nháp sửa được (`key` = proposal | delivery | followup | linkedin | facebook | x).
         `text` có thể kèm `key` + `url` (file đính kèm, vd. `asset_list.md`).
       properties:
-        type: { type: string, enum: [kv, table, options, text, notice, image, audio] }
+        type: { type: string, enum: [kv, table, options, text, notice, image, audio, video, draft] }
         title: { type: string }
         rows:
           type: array
@@ -2603,6 +2657,10 @@ components:
         note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
         proposal_text: { type: string, maxLength: 20000, description: 'Gate 2: proposal CEO đã sửa; trống = dùng nháp. {{PRICE}} được thay bằng giá gói' }
         manual_price_usd: { type: number, format: double, exclusiveMinimum: 0, description: 'Gate 2: giá CEO nhập tay; bắt buộc khi needs_manual_price (E4)' }
+        drafts:
+          type: object
+          description: 'Gate 6 approve: nháp CEO đã sửa (khoá delivery, followup, linkedin, facebook, x; mỗi mục ≤ 10 000 ký tự). Thiếu = dùng nháp đã trình. Khoá lạ → 400 INVALID_DRAFTS. Bản cuối lưu MinIO 05_delivery/, follow-up thành việc nhắc sau 48 giờ; không gửi gì'
+          additionalProperties: { type: string, maxLength: 10000 }
     AgentDevice:
       type: object
       properties:
@@ -2619,7 +2677,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets, build_project], description: 'analyze_reference / gather_assets / build_project do Skill 03 / 04 / 05 tạo' }
+        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets, build_project, qc_master], description: 'analyze_reference / gather_assets / build_project / qc_master do Skill 03-06 tạo' }
         status: { type: string, enum: [queued, running, done, failed, blocked] }
         project_code: { type: string, nullable: true }
         footage_path: { type: string, nullable: true, description: 'Chỉ đọc (BR-06): agent chặn mọi ghi vào đây' }

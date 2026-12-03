@@ -15,6 +15,7 @@ import (
 
 	"github.com/sophat95/Video-editing-backend/internal/assets"
 	"github.com/sophat95/Video-editing-backend/internal/build"
+	"github.com/sophat95/Video-editing-backend/internal/delivery"
 	"github.com/sophat95/Video-editing-backend/internal/direction"
 	"github.com/sophat95/Video-editing-backend/internal/gate"
 	"github.com/sophat95/Video-editing-backend/internal/pricing"
@@ -37,10 +38,11 @@ type DBSkill func(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in skills
 
 func DefaultDBSkills() map[string]DBSkill { return DBSkills("auto", 9) }
 
-// DBSkills: skill03Mode (AGENT_SOURCE, Skills 03-05) "agent" (production: always wait for the editing PC) or "auto" (use it when one is paired).
+// DBSkills: skill03Mode (AGENT_SOURCE, Skills 03-06) "agent" (production: always wait for the editing PC) or "auto" (use it when one is paired).
 func DBSkills(skill03Mode string, visionFrames int) map[string]DBSkill {
 	return map[string]DBSkill{"skill_02": pricing.Skill{}.Run, "skill_03": direction.Skill{Mode: skill03Mode, MaxFrames: visionFrames}.Run,
-		"skill_04": assets.Skill{Mode: skill03Mode}.Run, "skill_05": build.Skill{Mode: skill03Mode}.Run}
+		"skill_04": assets.Skill{Mode: skill03Mode}.Run, "skill_05": build.Skill{Mode: skill03Mode}.Run,
+		"skill_06": delivery.Skill{Mode: skill03Mode}.Run}
 }
 
 // RunOnce processes at most one queued job. It returns false when the queue is empty.

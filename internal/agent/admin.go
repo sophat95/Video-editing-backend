@@ -94,7 +94,7 @@ func (s *Service) CreateJob(ctx context.Context, in NewJob, userID uuid.UUID) (*
 		if in.ProjectID == nil {
 			return nil, ErrBadInput
 		}
-	case "analyze_reference", "gather_assets": // queued by Skills 03-04, not by hand
+	case "analyze_reference", "gather_assets", "build_project": // queued by Skills 03-05, not by hand
 		return nil, ErrBadInput
 	case "index_library": // M8.1: rescan the 4TB library on the editing PC (library roots are set on the PC)
 		if in.ProjectID != nil {

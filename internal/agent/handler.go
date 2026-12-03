@@ -28,6 +28,7 @@ func (h Handler) AgentRoutes(g *gin.RouterGroup, registerLimit gin.HandlerFunc) 
 	d.POST("/jobs/:id/heartbeat", h.heartbeat)
 	d.POST("/jobs/:id/uploads", h.startUpload)
 	d.POST("/jobs/:id/uploads/:uid/complete", h.completeUpload)
+	d.GET("/jobs/:id/files", h.download)
 }
 
 // AdminRoutes need the CEO MFA session; revoking also needs a fresh check.
@@ -143,6 +144,21 @@ func (h Handler) startUpload(c *gin.Context) {
 	}
 	t, err := h.Svc.StartUpload(c.Request.Context(), device(c), id, in)
 	reply(c, http.StatusCreated, t, err)
+}
+
+// download streams a file of the job's own project from the artifacts bucket (Skill 05 reads the Skill 03 .srt).
+func (h Handler) download(c *gin.Context) {
+	id, ok := uid(c, "id", ErrJobNotFound)
+	if !ok {
+		return
+	}
+	body, size, err := h.Svc.Download(c.Request.Context(), device(c), id, c.Query("key"))
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	defer body.Close()
+	c.DataFromReader(http.StatusOK, size, "application/octet-stream", body, nil)
 }
 
 func (h Handler) completeUpload(c *gin.Context) {

@@ -271,6 +271,28 @@ func (s *Service) Heartbeat(ctx context.Context, d *Device, jobID uuid.UUID) err
 	return err
 }
 
+// Download opens a stored file for a running job, only under projects/<the job's project code>/ (no "..").
+func (s *Service) Download(ctx context.Context, d *Device, jobID uuid.UUID, key string) (io.ReadCloser, int64, error) {
+	j, err := scanJob(s.DB.QueryRow(ctx, `SELECT `+jobCols+jobFrom+` WHERE j.id = $1 AND j.taken_by = $2 AND j.status = 'running'`, jobID, d.ID))
+	if errors.Is(err, ErrJobNotFound) {
+		return nil, 0, ErrJobState
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if j.ProjectCode == nil || len(key) > 500 || strings.Contains(key, "..") || !strings.HasPrefix(key, "projects/"+*j.ProjectCode+"/") {
+		return nil, 0, ErrBadInput
+	}
+	body, size, err := s.Store.Open(ctx, key)
+	if errors.Is(err, storage.ErrNoObject) {
+		return nil, 0, ErrFileNotFound
+	}
+	if err != nil {
+		return nil, 0, ErrStoreFailure
+	}
+	return body, size, nil
+}
+
 type UploadInput struct {
 	Dir         string `json:"dir"` // 01_brief .. 05_delivery (project jobs only)
 	FileName    string `json:"file_name"`

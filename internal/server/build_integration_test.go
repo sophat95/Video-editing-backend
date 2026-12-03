@@ -47,7 +47,7 @@ func TestD13_BuildAndGate5(t *testing.T) {
 	}
 	jobID, b := e.buildJob()
 	if b["title"] != "Volt Five" || b["flow"] != "master_craft" && b["flow"] != "speed_edit" || !strings.Contains(fmt.Sprint(b["music"]), "uplift_120.wav") ||
-		!strings.Contains(fmt.Sprint(b["templates"]), "saas.aep") || !strings.Contains(fmt.Sprint(b["aescripts"]), "Flow") || b["blender_render_sec"] != float64(600) {
+		!strings.Contains(fmt.Sprint(b["templates"]), "saas.aep") || !strings.Contains(fmt.Sprint(b["aescripts"]), "Flow") || b["blender_render_sec"] != float64(1200) {
 		t.Fatalf("build input: %v", b)
 	}
 	// The agent may read files of its own project only.

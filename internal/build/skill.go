@@ -20,8 +20,8 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/skills"
 )
 
-// Q-03 default for the Blender draft render; the render stops there and keeps the frames done (E5).
-const BlenderRenderSec = 600
+// QT-06 Q-03 default (build-plan §6: 20 minutes) for the Blender draft render; the render stops there and keeps the frames done (E5).
+const BlenderRenderSec = 1200
 
 type state struct {
 	AgentJob string `json:"agent_job,omitempty"`

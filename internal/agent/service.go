@@ -329,7 +329,16 @@ func (s *Service) StartUpload(ctx context.Context, d *Device, jobID uuid.UUID, i
 		return nil, err
 	}
 	key := "agent-tests/" + jobID.String() + "/" + name
-	if j.ProjectCode != nil {
+	if j.Kind == "scan_assets" || j.Kind == "package_product" { // Skill 07: files of the product being packaged
+		var in struct {
+			Slug string `json:"slug"`
+		}
+		_ = json.Unmarshal(j.Input, &in)
+		if !studioSlug.MatchString(in.Slug) {
+			return nil, ErrBadInput
+		}
+		key = "studio/" + in.Slug + "/" + name
+	} else if j.ProjectCode != nil {
 		if !validDir(in.Dir) {
 			return nil, ErrBadInput
 		}

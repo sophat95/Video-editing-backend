@@ -194,7 +194,7 @@ func Router(d Deps) *gin.Engine {
 	ah := auth.Handler{Svc: NewAuthService(d), Production: d.Cfg.IsProduction()}
 	ah.Routes(v1, mw.RateLimit(d.Redis, "auth", 60, time.Minute))
 
-	ceo := v1.Group("", ah.RequireAuth(), auth.RequireMFA())
+	ceo := v1.Group("", ah.RequireAuth(), auth.RequireMFA(), mw.Idempotency(d.Redis, func(c *gin.Context) string { return auth.Current(c).Subject }))
 	project.Handler{Svc: NewProjectService(d)}.Routes(ceo, ah.RequireFresh())
 	ph := pricing.Handler{Svc: &pricing.Service{DB: d.DB}}
 	ph.Routes(ceo)

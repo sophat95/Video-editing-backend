@@ -124,10 +124,11 @@ func (s *Service) Login(ctx context.Context, email, password string, m Meta) (*L
 		s.audit(ctx, "login.failed", &u.ID, m, map[string]any{"reason": "bad_password"})
 		return nil, httpx.ErrInvalidCredentials
 	}
-	if err := s.Repo.RecordLogin(ctx, u.ID); err != nil {
-		return nil, err
-	}
 	if u.TOTPEnabled {
+		// Password was right: clear the bad-password counter, but last_login_at waits for the second factor.
+		if err := s.Repo.ResetFailedLogins(ctx, u.ID); err != nil {
+			return nil, err
+		}
 		tok, err := RandomToken(32)
 		if err != nil {
 			return nil, err
@@ -139,6 +140,9 @@ func (s *Service) Login(ctx context.Context, email, password string, m Meta) (*L
 		return &LoginResult{MFARequired: true, MFAToken: tok}, nil
 	}
 	// First login without 2FA: session is limited to enrolling TOTP (MFA=false claim).
+	if err := s.Repo.RecordLogin(ctx, u.ID); err != nil {
+		return nil, err
+	}
 	pair, err := s.issue(ctx, u, uuid.New(), s.now(), false, m)
 	if err != nil {
 		return nil, err
@@ -189,6 +193,9 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string, m Meta) 
 		return nil, httpx.ErrMFACode
 	}
 	s.Redis.Del(ctx, challenge, attempts)
+	if err := s.Repo.RecordLogin(ctx, u.ID); err != nil {
+		return nil, err
+	}
 	pair, err := s.issue(ctx, u, uuid.New(), s.now(), true, m)
 	if err != nil {
 		return nil, err
@@ -300,6 +307,20 @@ func (s *Service) Authenticate(ctx context.Context, raw string) (*Claims, error)
 	return c, nil
 }
 
+// endFamily blacklists every access token still alive in the family, then deletes its refresh tokens.
+func (s *Service) endFamily(ctx context.Context, family uuid.UUID) {
+	if ids, err := s.Repo.FamilyJTIs(ctx, family, s.now().Add(-s.Signer.TTL-time.Minute)); err == nil && len(ids) > 0 {
+		p := s.Redis.Pipeline()
+		for _, id := range ids {
+			p.Set(ctx, key("revoked_jti", id.String()), 1, s.Signer.TTL+time.Minute)
+		}
+		if _, err := p.Exec(ctx); err != nil && s.Log != nil {
+			s.Log.Warn("revoke family access tokens", "error", err)
+		}
+	}
+	_ = s.Repo.DeleteFamily(ctx, family)
+}
+
 func (s *Service) Logout(ctx context.Context, c *Claims, refresh string, m Meta) error {
 	if ttl := time.Until(c.ExpiresAt.Time); ttl > 0 {
 		if err := s.Redis.Set(ctx, key("revoked_jti", c.ID), 1, ttl+time.Minute).Err(); err != nil {
@@ -308,7 +329,7 @@ func (s *Service) Logout(ctx context.Context, c *Claims, refresh string, m Meta)
 	}
 	if refresh != "" {
 		if t, err := s.Repo.RefreshByHash(ctx, SHA256Hex(refresh)); err == nil && t != nil {
-			_ = s.Repo.DeleteFamily(ctx, t.FamilyID)
+			s.endFamily(ctx, t.FamilyID)
 		}
 	}
 	uid, _ := uuid.Parse(c.Subject)
@@ -414,7 +435,7 @@ func (s *Service) EnableMFA(ctx context.Context, c *Claims, code, refresh string
 	if refresh != "" {
 		if t, err := s.Repo.RefreshByHash(ctx, SHA256Hex(refresh)); err == nil && t != nil && t.UserID == u.ID {
 			family = t.FamilyID
-			_ = s.Repo.DeleteFamily(ctx, t.FamilyID)
+			_ = s.Repo.DeleteFamily(ctx, t.FamilyID) // session upgrade, not an end: other tabs keep their tokens
 		}
 	}
 	_ = s.Redis.Set(ctx, key("revoked_jti", c.ID), 1, time.Until(c.ExpiresAt.Time)+time.Minute).Err()
@@ -423,6 +444,48 @@ func (s *Service) EnableMFA(ctx context.Context, c *Claims, code, refresh string
 		return nil, nil, err
 	}
 	return codes, pair, nil
+}
+
+// Reauth re-checks the second factor on a live MFA session and issues tokens with a fresh auth_time.
+// It shares the 5-failures/15-minutes counter with login so it cannot be used to brute-force TOTP.
+func (s *Service) Reauth(ctx context.Context, c *Claims, code, refresh string, m Meta) (*TokenPair, error) {
+	uid, _ := uuid.Parse(c.Subject)
+	attempts := key("attempts", "mfa", uid.String())
+	if n, _ := s.Redis.Get(ctx, attempts).Int64(); n >= maxMFAFailures {
+		ttl, _ := s.Redis.TTL(ctx, attempts).Result()
+		return nil, httpx.RateLimited(int(ttl.Seconds()) + 1)
+	}
+	u, err := s.Repo.UserByID(ctx, uid)
+	if err != nil || u == nil || !u.TOTPEnabled || u.TOTPSecretEnc == nil {
+		return nil, httpx.ErrTokenInvalid
+	}
+	ok, method, err := s.checkSecondFactor(ctx, u, code)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		n, ttl, _ := s.counter(ctx, attempts, mfaWindow)
+		s.audit(ctx, "mfa.failed", &u.ID, m, map[string]any{"stage": "reauth", "attempt": n})
+		if n >= maxMFAFailures {
+			return nil, httpx.RateLimited(int(ttl.Seconds()) + 1)
+		}
+		return nil, httpx.ErrMFACode
+	}
+	s.Redis.Del(ctx, attempts)
+	family := uuid.New()
+	if refresh != "" {
+		if t, err := s.Repo.RefreshByHash(ctx, SHA256Hex(refresh)); err == nil && t != nil && t.UserID == u.ID {
+			family = t.FamilyID
+			_ = s.Repo.DeleteFamily(ctx, t.FamilyID) // session upgrade, not an end: other tabs keep their tokens
+		}
+	}
+	_ = s.Redis.Set(ctx, key("revoked_jti", c.ID), 1, time.Until(c.ExpiresAt.Time)+time.Minute).Err()
+	pair, err := s.issue(ctx, u, family, s.now(), true, m)
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, "session.reauth", &u.ID, m, map[string]any{"method": method})
+	return pair, nil
 }
 
 func (s *Service) Sessions(ctx context.Context, c *Claims) ([]Session, error) {
@@ -440,4 +503,16 @@ func (s *Service) CreateOwner(ctx context.Context, email, password string) (uuid
 		return uuid.Nil, err
 	}
 	return s.Repo.CreateOwner(ctx, strings.TrimSpace(email), h)
+}
+
+// ResetPassword is used only by cmd/admin reset-password (blocked in production).
+func (s *Service) ResetPassword(ctx context.Context, id uuid.UUID, password string) error {
+	if len(password) < 12 {
+		return fmt.Errorf("password must be at least 12 characters")
+	}
+	h, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	return s.Repo.SetPassword(ctx, id, h)
 }

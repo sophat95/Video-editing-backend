@@ -6,7 +6,7 @@ Go + Gin API and worker for Creative Agency OS. Layout: `golang-standards/projec
 |---|---|
 | `cmd/api` | HTTP API (`/api/v1/*`, Swagger at `/api/docs`) |
 | `cmd/worker` | Background jobs (wave 1: heartbeat only) |
-| `cmd/admin` | CLI: `migrate`, `create-owner`, `reset-2fa`, dev-only `seed-dev`, `totp-code` |
+| `cmd/admin` | CLI: `migrate`, `create-owner`, `reset-2fa`, dev-only `seed-dev`, `totp-code`, `reset-password`, `seed-projects` |
 | `internal/auth` | CEO login: Argon2id, mandatory TOTP, JWT 15 min, rotating refresh token with reuse detection |
 | `internal/health`, `internal/storage` | Health checks, S3 client (MinIO) |
 | `internal/platform` | config, db (pgx + goose), redis, logger (slog JSON), middleware, error format |

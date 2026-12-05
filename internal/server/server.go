@@ -15,6 +15,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/health"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	mw "github.com/sophat95/Video-editing-backend/internal/platform/middleware"
+	"github.com/sophat95/Video-editing-backend/internal/project"
 	"github.com/sophat95/Video-editing-backend/internal/storage"
 )
 
@@ -44,7 +45,11 @@ func Router(d Deps) *gin.Engine {
 	r.GET("/api/v1/health", hh.Get)
 
 	v1 := r.Group("/api/v1", mw.RateLimit(d.Redis, "api", 600, time.Minute))
-	auth.Handler{Svc: NewAuthService(d), Production: d.Cfg.IsProduction()}.Routes(v1, mw.RateLimit(d.Redis, "auth", 60, time.Minute))
+	ah := auth.Handler{Svc: NewAuthService(d), Production: d.Cfg.IsProduction()}
+	ah.Routes(v1, mw.RateLimit(d.Redis, "auth", 60, time.Minute))
+
+	ceo := v1.Group("", ah.RequireAuth(), auth.RequireMFA())
+	project.Handler{Svc: &project.Service{DB: d.DB}}.Routes(ceo, ah.RequireFresh())
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
 		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })

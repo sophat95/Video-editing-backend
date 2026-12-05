@@ -18,7 +18,9 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code }
 
-func New(status int, code, msg string) *Error { return &Error{Status: status, Code: code, Message: msg} }
+func New(status int, code, msg string) *Error {
+	return &Error{Status: status, Code: code, Message: msg}
+}
 
 var (
 	ErrInvalidCredentials = New(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Email hoặc mật khẩu không đúng.")

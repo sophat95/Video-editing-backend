@@ -211,6 +211,37 @@ const claimsKey = "auth_claims"
 
 func claims(c *gin.Context) *Claims { return c.MustGet(claimsKey).(*Claims) }
 
+// Current returns the verified claims of the request (only after RequireAuth).
+func Current(c *gin.Context) *Claims { return claims(c) }
+
+// RequireFresh: Gate decisions need a credential check within FreshAge (architecture §8, BR-02).
+func (h Handler) RequireFresh() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.Svc.now().Sub(time.Unix(claims(c).AuthTime, 0)) > FreshAge {
+			httpx.Abort(c, httpx.ErrReauthRequired)
+			return
+		}
+		c.Next()
+	}
+}
+
+func (h Handler) Reauth(c *gin.Context) {
+	var in struct {
+		Code         string `json:"code"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.Code == "" {
+		httpx.Abort(c, httpx.ErrBadRequest)
+		return
+	}
+	p, err := h.Svc.Reauth(c.Request.Context(), claims(c), in.Code, h.refreshFromRequest(c, in.RefreshToken), meta(c))
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	h.writeTokens(c, p, nil)
+}
+
 // RequireAuth accepts any valid admin session, including one that has not enrolled TOTP yet.
 func (h Handler) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -253,5 +284,6 @@ func (h Handler) Routes(g *gin.RouterGroup, authLimit gin.HandlerFunc) {
 	p.POST("/mfa/enable", h.EnableMFA)
 	m := p.Group("", RequireMFA())
 	m.POST("/logout-all", h.LogoutAll)
+	m.POST("/reauth", authLimit, h.Reauth)
 	m.GET("/sessions", h.Sessions)
 }

@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: Creative Agency OS API
-  version: 0.2.0
+  version: 0.3.0
   description: |
-    API cho bản web của Creative Agency OS. Đợt 1-2: health + xác thực CEO.
+    API cho bản web của Creative Agency OS. Đợt 1-2: health + xác thực CEO. Đợt 3: dự án + 6 Gate (Skill chạy bằng handler giả).
 
     **Cách xác thực trong Swagger**
     1. `POST /api/v1/auth/login` với email + mật khẩu → nhận `mfa_token` (tài khoản đã bật 2FA).
@@ -12,11 +12,25 @@ info:
     Refresh token nằm trong cookie HttpOnly `rt` (dev) / `__Secure-rt` (production), path `/api/v1/auth`.
 
     Không có endpoint đăng ký: tài khoản CEO chỉ tạo bằng `cmd/admin`.
+
+    **Dự án và Gate**
+    Mọi route `/api/v1/projects` cần phiên đã qua TOTP (`mfa=true`), nếu không → 403 `MFA_SETUP_REQUIRED`.
+    Quyết định Gate, phản hồi khách và hủy dự án còn cần phiên "mới": xác thực trong 15 phút gần nhất,
+    nếu không → 401 `REAUTH_REQUIRED`; gọi `POST /api/v1/auth/reauth` rồi thử lại.
+
+    Trạng thái dự án (10): `g1` Chờ Gate 1 · `g2` Chờ Gate 2 · `client` Chờ khách trả lời · `g3` Chờ Gate 3 ·
+    `g4` Chờ Gate 4 · `building` Đang dựng · `g5` Chờ CEO tinh chỉnh · `g6` Chờ Gate 6 · `done` Hoàn tất · `closed` Đóng.
+
+    Hành động mỗi Gate nhận:
+    - Gate 1-3: `select_option`, `request_changes`, `cancel`
+    - Gate 4 và 6: `approve`, `request_changes`, `cancel`
+    - Gate 5: `approve`, `cancel` (CEO xác nhận đã xong bản Master)
 servers:
   - url: /
 tags:
   - name: health
   - name: auth
+  - name: projects
 paths:
   /api/v1/health:
     get:
@@ -198,7 +212,284 @@ paths:
                     items: { $ref: '#/components/schemas/Session' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/auth/reauth:
+    post:
+      tags: [auth]
+      summary: Xác thực lại (TOTP hoặc mã khôi phục) để làm mới auth_time
+      description: |
+        Dùng khi thao tác trả 401 `REAUTH_REQUIRED` (phiên xác thực quá 15 phút). Cần phiên `mfa=true`.
+        Trả token mới giống `mfa/verify`; access token cũ bị thu hồi, refresh token cũ (cookie hoặc `refresh_token`
+        trong body cho client native) được thay trong cùng họ. Dùng chung bộ đếm sai 5 lần / 15 phút với đăng nhập.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: '123456', description: 'TOTP 6 số hoặc mã khôi phục dạng XXXX-XXXX' }
+                refresh_token: { type: string, description: 'Chỉ client native' }
+      responses:
+        '200':
+          description: Phiên mới với auth_time = bây giờ
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tokens' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/v1/projects:
+    get:
+      tags: [projects]
+      summary: Danh sách dự án (tối đa 200, mới cập nhật trước)
+      security: [{ bearer: [] }]
+      parameters:
+        - name: status
+          in: query
+          description: 'open = chưa Hoàn tất/Đóng (mặc định; giá trị lạ cũng hiểu là open)'
+          schema: { type: string, enum: [open, done, closed, all], default: open }
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Project' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+    post:
+      tags: [projects]
+      summary: Tạo dự án ở "Chờ Gate 1" và xếp Skill 01
+      description: Mã dự án sinh tự động dạng `YYYY-MM_<Client>` (trùng thì thêm `_2`, `_3`...).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateProject' }
+      responses:
+        '201':
+          description: Dự án vừa tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/projects/{id}:
+    get:
+      tags: [projects]
+      summary: Chi tiết dự án + báo cáo Gate đang mở (hoặc Gate gần nhất đã qua)
+      description: |
+        `report` là lần trình mới nhất của Gate đang mở; khi không có Gate mở thì lấy Gate 2 (`client`),
+        Gate 4 (`building`), Gate 6 (`done`); còn lại là `null`. `allowed_actions` là `null` khi không có Gate mở.
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: Dự án
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
+  /api/v1/projects/{id}/gates/{gate}:
+    get:
+      tags: [projects]
+      summary: Báo cáo mới nhất của một Gate
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+        - $ref: '#/components/parameters/Gate'
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GateReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: 'PROJECT_NOT_FOUND, REPORT_NOT_FOUND (Gate chưa có báo cáo), NOT_FOUND (gate ngoài 1-6)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/projects/{id}/gates/{gate}/decision:
+    post:
+      tags: [projects]
+      summary: CEO quyết định ở Gate (cần phiên mới)
+      description: |
+        Quyết định áp cho lần trình mới nhất của Gate. Quyết định, nhật ký và job kế tiếp ghi trong một giao dịch.
+        Quyết định bị từ chối (trừ PROJECT_NOT_FOUND) vẫn được ghi vào nhật ký với `kind=decision_rejected`.
+        `select_option` ở Gate 2/3 lưu tiêu đề phương án vào `package` / `direction`. `request_changes` chạy lại Skill với `attempt + 1`.
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+        - $ref: '#/components/parameters/Gate'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DecisionInput' }
+      responses:
+        '200':
+          description: Dự án sau quyết định
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400':
+          description: 'INVALID_DECISION (action lạ hoặc body sai kiểu), ACTION_NOT_ALLOWED, OPTION_REQUIRED, NOTE_REQUIRED, BAD_REQUEST (note > 2000 ký tự)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
+        '409':
+          description: 'GATE_NOT_OPEN (Gate không mở, gate không phải số, hoặc Skill chưa trình báo cáo), GATE_ALREADY_DECIDED, PROJECT_FINAL'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/projects/{id}/client-response:
+    post:
+      tags: [projects]
+      summary: CEO ghi nhận câu trả lời của khách sau Gate 2 (cần phiên mới)
+      description: |
+        Chỉ nhận khi dự án ở `client`. `agree` → lưu footage/reference/thông số, chuyển `g3` và xếp Skill 03.
+        `decline` → chuyển `closed` ("Khách từ chối"). `client_specs` chỉ giữ các khoá `ratio`, `resolution`, `language` (≤ 40 ký tự).
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClientResponseInput' }
+      responses:
+        '200':
+          description: Dự án sau khi cập nhật
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400':
+          description: 'INVALID_ANSWER, BAD_REQUEST (body không phải JSON hợp lệ)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
+        '409':
+          description: GATE_NOT_OPEN (dự án không ở trạng thái chờ khách)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '422':
+          description: 'FOOTAGE_REQUIRED (agree mà thiếu footage_path), INVALID_PATH (không phải đường dẫn tuyệt đối hoặc chứa "..")'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/projects/{id}/cancel:
+    post:
+      tags: [projects]
+      summary: Hủy dự án từ bất kỳ trạng thái nào trước Hoàn tất (cần phiên mới)
+      description: Chuyển `closed`, các job đang chờ bị đánh `rejected`. Không có `reason` → "CEO hủy dự án".
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Dự án đã đóng
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
+        '409':
+          description: PROJECT_FINAL (dự án đã Hoàn tất hoặc Đóng)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/projects/{id}/events:
+    get:
+      tags: [projects]
+      summary: Nhật ký dự án và lịch sử quyết định Gate
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: Nhật ký (cũ trước)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, decisions]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProjectEvent' }
+                  decisions:
+                    type: array
+                    items: { $ref: '#/components/schemas/Decision' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
+  /api/v1/projects/{id}/ai-usage:
+    get:
+      tags: [projects]
+      summary: Chi phí AI theo từng bước của dự án
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: Các dòng chi phí + tổng
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total_cost_usd]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AIUsage' }
+                  total_cost_usd: { type: number, format: double }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404': { $ref: '#/components/responses/ProjectNotFound' }
 components:
+  parameters:
+    ProjectID:
+      name: id
+      in: path
+      required: true
+      description: UUID dự án (không phải UUID → 404 PROJECT_NOT_FOUND)
+      schema: { type: string, format: uuid }
+    Gate:
+      name: gate
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1, maximum: 6 }
   securitySchemes:
     bearer:
       type: http
@@ -227,6 +518,16 @@ components:
           schema: { $ref: '#/components/schemas/ErrorBody' }
     RateLimited:
       description: RATE_LIMITED, có header Retry-After
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    BadRequest:
+      description: BAD_REQUEST (dữ liệu gửi lên không hợp lệ)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    ProjectNotFound:
+      description: PROJECT_NOT_FOUND
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorBody' }
@@ -304,3 +605,157 @@ components:
         ip: { type: string }
         created_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
+    ProjectStatus:
+      type: string
+      enum: [g1, g2, client, g3, g4, building, g5, g6, done, closed]
+    GateAction:
+      type: string
+      enum: [approve, select_option, request_changes, cancel]
+    Project:
+      type: object
+      required: [id, code, client, niche, job, budget_usd, status, status_label, open_gate, package, direction, client_specs,
+        footage_path, reference_path, closed_reason, attempt, report_pending, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, example: 2026-11_Acme }
+        client: { type: string }
+        niche: { type: string, enum: [UI Motion, VFX / Blender 3D, Real Estate, Talking Head] }
+        job: { type: string }
+        budget_usd: { type: number, format: double, nullable: true }
+        status: { $ref: '#/components/schemas/ProjectStatus' }
+        status_label: { type: string, example: Chờ Gate 1 }
+        open_gate: { type: integer, minimum: 0, maximum: 6, description: 'Gate đang chờ CEO, 0 nếu không có' }
+        package: { type: string, nullable: true, description: 'Gói đã chốt ở Gate 2' }
+        direction: { type: string, nullable: true, description: 'Hướng đạo diễn đã chốt ở Gate 3' }
+        client_specs:
+          type: object
+          additionalProperties: { type: string }
+          description: 'Khoá ratio, resolution, language'
+        footage_path: { type: string, nullable: true }
+        reference_path: { type: string, nullable: true }
+        closed_reason: { type: string, nullable: true }
+        attempt: { type: integer, description: 'Lần trình mới nhất của Gate ứng với trạng thái hiện tại, 0 nếu chưa có' }
+        report_pending: { type: boolean, description: 'Có job đang queued/running (Skill đang chạy)' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ProjectDetail:
+      type: object
+      required: [project, report, allowed_actions]
+      properties:
+        project: { $ref: '#/components/schemas/Project' }
+        report:
+          allOf: [{ $ref: '#/components/schemas/GateReport' }]
+          nullable: true
+        allowed_actions:
+          type: array
+          nullable: true
+          items: { $ref: '#/components/schemas/GateAction' }
+    GateReport:
+      type: object
+      required: [id, gate, attempt, payload, decided_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        gate: { type: integer, minimum: 1, maximum: 6 }
+        attempt: { type: integer }
+        payload: { $ref: '#/components/schemas/ReportPayload' }
+        decided_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    ReportPayload:
+      type: object
+      required: [question, approve_label, sections, option_count]
+      properties:
+        question: { type: string }
+        approve_label: { type: string, description: 'Nhãn nút duyệt / chọn' }
+        sections:
+          type: array
+          items: { $ref: '#/components/schemas/ReportSection' }
+        option_count: { type: integer, description: 'Số phương án hợp lệ cho select_option (0 nếu Gate không chọn phương án)' }
+        suspicious: { type: string, description: 'Có khi phát hiện câu lệnh lạ trong nội dung AI đọc (E1)' }
+    ReportSection:
+      type: object
+      required: [type, title]
+      description: |
+        `kv`: `rows` là các cặp [nhãn, giá trị]. `table`: `cols` + `rows`. `options`: `options`.
+        `text` và `notice`: `text`.
+      properties:
+        type: { type: string, enum: [kv, table, options, text, notice] }
+        title: { type: string }
+        rows:
+          type: array
+          items:
+            type: array
+            items: { type: string }
+        cols:
+          type: array
+          items: { type: string }
+        options:
+          type: array
+          items:
+            type: object
+            required: [title, lines]
+            properties:
+              title: { type: string }
+              lines:
+                type: array
+                items: { type: string }
+        text: { type: string }
+    Decision:
+      type: object
+      required: [gate, attempt, action, option_index, note, ip, created_at]
+      properties:
+        gate: { type: integer }
+        attempt: { type: integer }
+        action: { $ref: '#/components/schemas/GateAction' }
+        option_index: { type: integer, nullable: true }
+        note: { type: string, nullable: true }
+        ip: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    ProjectEvent:
+      type: object
+      required: [id, kind, actor, message, detail, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string, example: decision, description: 'created, report, decision, decision_rejected, client_response, cancelled, job_rejected (E2), job_error (job lỗi hệ thống, đánh dấu failed), blocked (E1), ai_error (E7)' }
+        actor: { type: string, example: ceo }
+        message: { type: string }
+        detail: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+    AIUsage:
+      type: object
+      required: [step, provider, model, tokens_in, tokens_out, cost_usd, created_at]
+      properties:
+        step: { type: string }
+        provider: { type: string }
+        model: { type: string }
+        tokens_in: { type: integer }
+        tokens_out: { type: integer }
+        cost_usd: { type: number, format: double }
+        created_at: { type: string, format: date-time }
+    CreateProject:
+      type: object
+      required: [client, niche, job]
+      properties:
+        client: { type: string, maxLength: 120 }
+        niche: { type: string, enum: [UI Motion, VFX / Blender 3D, Real Estate, Talking Head] }
+        job: { type: string, maxLength: 500 }
+        budget_usd: { type: number, format: double, minimum: 0, description: '0 hoặc bỏ trống → null' }
+    DecisionInput:
+      type: object
+      required: [action]
+      properties:
+        action: { $ref: '#/components/schemas/GateAction' }
+        option_index: { type: integer, minimum: 0, description: 'Bắt buộc với select_option, < option_count của báo cáo' }
+        note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
+    ClientResponseInput:
+      type: object
+      required: [answer]
+      properties:
+        answer: { type: string, enum: [agree, decline] }
+        footage_path: { type: string, description: 'Bắt buộc khi agree; đường dẫn tuyệt đối trên máy dựng' }
+        reference_path: { type: string, description: 'Tuỳ chọn; đường dẫn tuyệt đối' }
+        client_specs:
+          type: object
+          properties:
+            ratio: { type: string, maxLength: 40 }
+            resolution: { type: string, maxLength: 40 }
+            language: { type: string, maxLength: 40 }

@@ -41,6 +41,7 @@ var (
 	ErrDevice       = httpx.New(http.StatusNotFound, "DEVICE_NOT_FOUND", "Không tìm thấy máy dựng.")
 	ErrProject      = httpx.New(http.StatusNotFound, "PROJECT_NOT_FOUND", "Không tìm thấy dự án.")
 	ErrStoreFailure = httpx.New(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "Kho file đang lỗi, thử lại sau.")
+	ErrFileNotFound = httpx.New(http.StatusNotFound, "FILE_NOT_FOUND", "Không có file này trên kho.")
 )
 
 // Store is the artifacts bucket (storage.Client).

@@ -1749,6 +1749,43 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/agent/jobs/{id}/files:
+    get:
+      tags: [agent]
+      summary: Agent tải một file của dự án gắn với job đang chạy (Skill 05 đọc .srt của Skill 03)
+      description: Chỉ key dưới `projects/<mã dự án của job>/`, không có "..". API đọc từ kho và trả nguyên byte.
+      security: [{ device: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: key
+          in: query
+          required: true
+          schema: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Nội dung file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400':
+          description: INVALID_INPUT (key ngoài thư mục dự án của job)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: FILE_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: AGENT_JOB_STATE (job không do máy này chạy)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/agent/jobs/{id}/uploads:
     post:
       tags: [agent]
@@ -2582,7 +2619,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets], description: 'analyze_reference do Skill 03 tạo, gather_assets do Skill 04 tạo' }
+        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets, build_project], description: 'analyze_reference / gather_assets / build_project do Skill 03 / 04 / 05 tạo' }
         status: { type: string, enum: [queued, running, done, failed, blocked] }
         project_code: { type: string, nullable: true }
         footage_path: { type: string, nullable: true, description: 'Chỉ đọc (BR-06): agent chặn mọi ghi vào đây' }

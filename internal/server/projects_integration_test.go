@@ -299,7 +299,7 @@ func TestFullPathE2AndE7(t *testing.T) {
 		t.Fatal("E7 must keep the project where it was")
 	}
 	u := w.do(w.c, "GET", "/api/v1/projects/"+id+"/ai-usage", w.token, nil)
-	if u.Body["total_cost_usd"].(float64) <= 0 || len(u.Body["items"].([]any)) != 6 {
+	if u.Body["total_cost_usd"].(float64) <= 0 || len(u.Body["items"].([]any)) != 5 { // Skill 02 template draft calls no AI (wave 5)
 		t.Fatalf("ai usage: %v", u.Body)
 	}
 }

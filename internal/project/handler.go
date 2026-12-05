@@ -196,6 +196,28 @@ func (h Handler) AIUsage(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": rows, "total_cost_usd": total})
 }
 
+// Proposal returns the newest proposal (draft, tiers, final text and a download link once chosen).
+func (h Handler) Proposal(c *gin.Context) {
+	id, ok := h.id(c)
+	if !ok {
+		return
+	}
+	if _, err := h.Svc.Get(c.Request.Context(), id); err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	pr, err := h.Svc.LatestProposal(c.Request.Context(), id)
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	if pr == nil {
+		httpx.Abort(c, httpx.New(http.StatusNotFound, "PROPOSAL_NOT_FOUND", "Dự án chưa có proposal (Skill 02 chưa chạy)."))
+		return
+	}
+	c.JSON(http.StatusOK, pr)
+}
+
 // Routes: reads need an MFA session; anything that changes a project also needs a fresh credential check.
 func (h Handler) Routes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	p := g.Group("/projects")
@@ -205,6 +227,7 @@ func (h Handler) Routes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	p.GET("/:id/gates/:gate", h.Report)
 	p.GET("/:id/events", h.Events)
 	p.GET("/:id/ai-usage", h.AIUsage)
+	p.GET("/:id/proposal", h.Proposal)
 	p.POST("/:id/gates/:gate/decision", fresh, h.Decide)
 	p.POST("/:id/client-response", fresh, h.ClientResponse)
 	p.POST("/:id/cancel", fresh, h.Cancel)

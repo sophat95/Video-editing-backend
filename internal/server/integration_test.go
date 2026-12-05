@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,7 +66,7 @@ func setupWith(t *testing.T, adjust func(*Deps)) *env {
 	rdb.FlushDB(ctx)
 	cfg := config.Config{AppEnv: "development", AppURL: "http://test", JWTSecret: []byte(strings.Repeat("k", 32)),
 		JWTExpiresIn: 15 * time.Minute, RefreshExpires: 24 * time.Hour, TOTPEncKey: bytes.Repeat([]byte{7}, 32)}
-	d := Deps{Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: pool, Redis: rdb}
+	d := Deps{Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: pool, Redis: rdb, Store: &memStore{objs: map[string][]byte{}}}
 	if adjust != nil {
 		adjust(&d)
 	}
@@ -74,6 +76,34 @@ func setupWith(t *testing.T, adjust func(*Deps)) *env {
 		t.Fatal(err)
 	}
 	return &env{t: t, srv: srv, d: d}
+}
+
+// memStore stands in for MinIO: Gate 2 saves proposal_final.md through it.
+type memStore struct {
+	mu   sync.Mutex
+	objs map[string][]byte
+	fail bool
+}
+
+func (m *memStore) Put(_ context.Context, key string, body []byte, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail {
+		return errors.New("minio down (test)")
+	}
+	m.objs[key] = append([]byte(nil), body...)
+	return nil
+}
+
+func (m *memStore) PresignGet(_ context.Context, key string) (string, error) {
+	return "http://minio.test/" + key + "?X-Amz-Signature=test", nil
+}
+
+func (m *memStore) get(key string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.objs[key]
+	return string(b), ok
 }
 
 func (e *env) client() *http.Client {

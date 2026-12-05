@@ -11,7 +11,7 @@ import (
 
 // Section types match what the web report view renders.
 type Section struct {
-	Type    string     `json:"type"` // kv | table | options | text | notice
+	Type    string     `json:"type"` // kv | table | options | text | notice | draft (editable text)
 	Title   string     `json:"title"`
 	Rows    [][]string `json:"rows,omitempty"`
 	Cols    []string   `json:"cols,omitempty"`
@@ -81,7 +81,12 @@ func Run(kind string, in Input) (Report, []Usage, error) {
 	default:
 		return Report{}, nil, fmt.Errorf("unknown skill %q", kind)
 	}
-	// E1: an instruction found inside content the AI read is reported, never obeyed (QT-01 AC-02).
+	return Decorate(r, in), u, nil
+}
+
+// Decorate adds the notices every Skill report carries: E1 (an instruction found inside content the AI
+// read is reported, never obeyed, QT-01 AC-02) and "Lần trình thứ N" after a change request.
+func Decorate(r Report, in Input) Report {
 	if strings.Contains(strings.ToLower(in.Job), injectionPhrase) {
 		r.Suspicious = "Mô tả job có câu yêu cầu bỏ qua duyệt. Hệ thống không làm theo và vẫn dừng ở Gate."
 		r.Sections = append([]Section{{Type: "notice", Title: "Cảnh báo nội dung (E1)", Text: r.Suspicious}}, r.Sections...)
@@ -89,7 +94,7 @@ func Run(kind string, in Input) (Report, []Usage, error) {
 	if in.Attempt > 1 && in.ChangeNote != "" {
 		r.Sections = append([]Section{{Type: "notice", Title: fmt.Sprintf("Lần trình thứ %d", in.Attempt), Text: "Đã sửa theo yêu cầu: " + in.ChangeNote}}, r.Sections...)
 	}
-	return r, u, nil
+	return r
 }
 
 func usd(v float64) string { return fmt.Sprintf("$%s", commas(int(v+0.5))) }

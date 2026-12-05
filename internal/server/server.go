@@ -16,6 +16,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/lead"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	mw "github.com/sophat95/Video-editing-backend/internal/platform/middleware"
+	"github.com/sophat95/Video-editing-backend/internal/pricing"
 	"github.com/sophat95/Video-editing-backend/internal/project"
 	"github.com/sophat95/Video-editing-backend/internal/storage"
 )
@@ -26,6 +27,8 @@ type Deps struct {
 	DB    *pgxpool.Pool
 	Redis *redis.Client
 	S3    *storage.Client
+	// Store overrides S3 as the artifact store (tests use an in-memory store).
+	Store project.ObjectStore
 	// LeadSources overrides the sources built from Cfg (tests).
 	LeadSources []lead.Source
 }
@@ -33,6 +36,17 @@ type Deps struct {
 func NewAuthService(d Deps) *auth.Service {
 	return &auth.Service{Repo: auth.Repo{DB: d.DB}, Redis: d.Redis, Log: d.Log, EncKey: d.Cfg.TOTPEncKey, RefreshTTL: d.Cfg.RefreshExpires,
 		Signer: auth.Signer{Secret: d.Cfg.JWTSecret, Issuer: d.Cfg.AppURL, TTL: d.Cfg.JWTExpiresIn}}
+}
+
+// NewProjectService wires the artifact store (a nil *storage.Client must stay a nil interface).
+func NewProjectService(d Deps) *project.Service {
+	svc := &project.Service{DB: d.DB}
+	if d.Store != nil {
+		svc.Store = d.Store
+	} else if d.S3 != nil {
+		svc.Store = d.S3
+	}
+	return svc
 }
 
 // NewLeadService is shared by the API (paste, "Quét ngay", Gate 1 decision) and the worker (scans).
@@ -61,7 +75,8 @@ func Router(d Deps) *gin.Engine {
 	ah.Routes(v1, mw.RateLimit(d.Redis, "auth", 60, time.Minute))
 
 	ceo := v1.Group("", ah.RequireAuth(), auth.RequireMFA())
-	project.Handler{Svc: &project.Service{DB: d.DB}}.Routes(ceo, ah.RequireFresh())
+	project.Handler{Svc: NewProjectService(d)}.Routes(ceo, ah.RequireFresh())
+	pricing.Handler{Svc: &pricing.Service{DB: d.DB}}.Routes(ceo)
 	lead.Handler{Svc: NewLeadService(d)}.Routes(ceo, ah.RequireFresh())
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })

@@ -38,6 +38,8 @@ tags:
   - name: auth
   - name: projects
   - name: leads
+  - name: pricing
+    description: Bảng giá, link portfolio và proposal Gate 2 (Skill 02, QT-03)
 paths:
   /api/v1/health:
     get:
@@ -338,7 +340,9 @@ paths:
       description: |
         Quyết định áp cho lần trình mới nhất của Gate. Quyết định, nhật ký và job kế tiếp ghi trong một giao dịch.
         Quyết định bị từ chối (trừ PROJECT_NOT_FOUND) vẫn được ghi vào nhật ký với `kind=decision_rejected`.
-        `select_option` ở Gate 2/3 lưu tiêu đề phương án vào `package` / `direction`. `request_changes` chạy lại Skill với `attempt + 1`.
+        `select_option` ở Gate 3 lưu tiêu đề phương án vào `direction`. `request_changes` chạy lại Skill với `attempt + 1`.
+        Gate 2 (QT-03): `select_option` chốt gói, thay `{{PRICE}}` trong `proposal_text` (hoặc nháp) bằng giá gói hoặc `manual_price_usd`,
+        lưu bản cuối vào DB + MinIO `projects/<code>/05_delivery/proposal_final.md` rồi chuyển sang chờ khách. Không gửi gì cho khách (BR-07).
       security: [{ bearer: [] }]
       parameters:
         - $ref: '#/components/parameters/ProjectID'
@@ -355,7 +359,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Project' }
         '400':
-          description: 'INVALID_DECISION (action lạ hoặc body sai kiểu), ACTION_NOT_ALLOWED, OPTION_REQUIRED, NOTE_REQUIRED, BAD_REQUEST (note > 2000 ký tự)'
+          description: 'INVALID_DECISION (action lạ hoặc body sai kiểu), ACTION_NOT_ALLOWED, OPTION_REQUIRED, NOTE_REQUIRED, BAD_REQUEST (note > 2000 ký tự), INVALID_PROPOSAL (giá tay <= 0 hoặc quá lớn, proposal > 20000 ký tự)'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
@@ -364,6 +368,16 @@ paths:
         '404': { $ref: '#/components/responses/ProjectNotFound' }
         '409':
           description: 'GATE_NOT_OPEN (Gate không mở, gate không phải số, hoặc Skill chưa trình báo cáo), GATE_ALREADY_DECIDED, PROJECT_FINAL'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '422':
+          description: 'PRICE_NOT_DEFINED (Gate 2, ngách chưa có giá chuẩn mà thiếu manual_price_usd)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503':
+          description: 'STORAGE_UNAVAILABLE (Gate 2, không lưu được file vào MinIO; gói chưa chốt)'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
@@ -484,6 +498,165 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MFASetupRequired' }
         '404': { $ref: '#/components/responses/ProjectNotFound' }
+  /api/v1/projects/{id}/proposal:
+    get:
+      tags: [pricing]
+      summary: Proposal mới nhất của dự án (nháp, 3 mức giá, bản cuối + link tải khi đã chốt)
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: Proposal
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Proposal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: 'PROJECT_NOT_FOUND, PROPOSAL_NOT_FOUND (Skill 02 chưa chạy)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/rate-cards:
+    get:
+      tags: [pricing]
+      summary: Bảng giá (mỗi ngách tối đa một gói; niche null = chưa gắn ngách)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Danh sách gói
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/RateCard' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+    post:
+      tags: [pricing]
+      summary: Thêm gói giá
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RateCard' }
+      responses:
+        '201':
+          description: Gói đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RateCard' }
+        '400':
+          description: INVALID_RATE_CARD
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '409':
+          description: NICHE_TAKEN, NAME_TAKEN
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/rate-cards/{id}:
+    put:
+      tags: [pricing]
+      summary: Sửa gói giá (áp cho lần chạy Skill 02 sau; proposal đã trình không đổi)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RateCard' }
+      responses:
+        '200':
+          description: Gói sau khi sửa
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RateCard' }
+        '400':
+          description: INVALID_RATE_CARD
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: RATE_CARD_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: NICHE_TAKEN, NAME_TAKEN
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/portfolio-links:
+    get:
+      tags: [pricing]
+      summary: Link portfolio theo ngách (nháp proposal lấy tối đa 3 link đúng ngách, BR-08)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Danh sách link
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/PortfolioLink' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+    post:
+      tags: [pricing]
+      summary: Thêm link portfolio
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PortfolioLink' }
+      responses:
+        '201':
+          description: Link đã thêm
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PortfolioLink' }
+        '400':
+          description: INVALID_PORTFOLIO_LINK (ngách lạ, thiếu tiêu đề, link không phải http(s))
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '409':
+          description: LINK_DUPLICATE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/portfolio-links/{id}:
+    delete:
+      tags: [pricing]
+      summary: Xoá link portfolio
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Đã xoá }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: PORTFOLIO_LINK_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/leads/upwork:
     post:
       tags: [leads]
@@ -900,6 +1073,58 @@ components:
         action: { $ref: '#/components/schemas/GateAction' }
         option_index: { type: integer, minimum: 0, description: 'Bắt buộc với select_option, < option_count của báo cáo' }
         note: { type: string, maxLength: 2000, description: 'Bắt buộc với request_changes' }
+        proposal_text: { type: string, maxLength: 20000, description: 'Gate 2: proposal CEO đã sửa; trống = dùng nháp. {{PRICE}} được thay bằng giá gói' }
+        manual_price_usd: { type: number, format: double, exclusiveMinimum: 0, description: 'Gate 2: giá CEO nhập tay; bắt buộc khi needs_manual_price (E4)' }
+    RateCard:
+      type: object
+      required: [name, unit, price_low, price_high]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        name: { type: string, maxLength: 120 }
+        niche: { type: string, nullable: true, enum: [UI Motion, VFX / Blender 3D, Real Estate, Talking Head, null] }
+        unit: { type: string, enum: [video, month] }
+        price_low: { type: number, format: double, exclusiveMinimum: 0 }
+        price_high: { type: number, format: double, description: '>= price_low' }
+        standard_desc: { type: string, maxLength: 500 }
+        pro_desc: { type: string, maxLength: 500 }
+        standard_days: { type: integer, minimum: 1, maximum: 90 }
+        pro_days: { type: integer, minimum: 1, maximum: 90 }
+        rush_rate: { type: number, format: double, minimum: 0, maximum: 5, description: 'Rush = Standard x (1 + rush_rate), BR-04' }
+        revision_fee: { type: number, format: double, minimum: 0 }
+        free_revisions: { type: integer, minimum: 0, maximum: 20 }
+        updated_at: { type: string, format: date-time, readOnly: true }
+    PortfolioLink:
+      type: object
+      required: [niche, title, url]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        niche: { type: string, enum: [UI Motion, VFX / Blender 3D, Real Estate, Talking Head] }
+        title: { type: string, maxLength: 200 }
+        url: { type: string, format: uri, maxLength: 500 }
+    PriceTier:
+      type: object
+      required: [name, price, includes, delivery, budget_check]
+      properties:
+        name: { type: string, enum: [Standard, Pro, Rush 24h] }
+        price: { type: number, format: double, nullable: true, description: 'null = chưa có giá chuẩn (E4)' }
+        includes: { type: string }
+        delivery: { type: string }
+        budget_check: { type: string }
+    Proposal:
+      type: object
+      required: [attempt, tiers, draft, needs_manual_price, final, package, price_usd, manual_price, s3_key, finalized_at]
+      properties:
+        attempt: { type: integer }
+        tiers: { type: array, items: { $ref: '#/components/schemas/PriceTier' } }
+        draft: { type: string, description: 'Có {{PRICE}} chờ thay khi chốt' }
+        needs_manual_price: { type: boolean }
+        final: { type: string, nullable: true }
+        package: { type: string, nullable: true }
+        price_usd: { type: number, format: double, nullable: true }
+        manual_price: { type: boolean }
+        s3_key: { type: string, nullable: true }
+        finalized_at: { type: string, format: date-time, nullable: true }
+        download_url: { type: string, description: 'Link MinIO ký tạm, có khi đã chốt' }
     ClientResponseInput:
       type: object
       required: [answer]

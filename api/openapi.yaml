@@ -50,6 +50,8 @@ tags:
     description: API công khai cho website (không đăng nhập)
   - name: pricing
     description: Bảng giá, link portfolio và proposal Gate 2 (Skill 02, QT-03)
+  - name: studio
+    description: Sản phẩm số của CEO qua Gate S1-S5 (Skill 07-08, QT-08 §4 A-F). Hệ thống không mở bán, không đăng, không gửi, không hoàn tiền
   - name: direction
     description: Sổ tay phong cách (playbook bài học) cho Skill 03 đạo diễn sáng tạo (QT-04)
 paths:
@@ -1938,6 +1940,171 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/studio:
+    get:
+      tags: [studio]
+      summary: Sản phẩm đang làm + báo cáo Gate S đang chờ (waiting / presented / failed)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, reports]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/StudioItem' }
+                  reports:
+                    type: array
+                    items: { $ref: '#/components/schemas/StudioReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/studio/scans:
+    post:
+      tags: [studio]
+      summary: Mở Gate S1 - máy dựng rà "Kho sản phẩm của sếp", loại thứ có thành phần bên thứ ba (cần phiên mới)
+      description: Dev không ghép đôi máy dựng (AGENT_SOURCE=auto) → trình ngay phiếu từ sổ tay phong cách, có ghi chú.
+      security: [{ bearer: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: STUDIO_BUSY (đang có lần rà chưa xong)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/studio/weekly:
+    post:
+      tags: [studio]
+      summary: Mở Gate S5 ngay (worker cũng tự mở khi báo cáo tuần gần nhất đã quá 7 ngày)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/studio/reports/{id}:
+    get:
+      tags: [studio]
+      summary: Một báo cáo Gate S (mục có file kèm `url` tải tạm)
+      security: [{ bearer: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioReport' }
+        '404':
+          description: STUDIO_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/studio/reports/{id}/decision:
+    post:
+      tags: [studio]
+      summary: Quyết định của CEO ở Gate S (cần phiên mới)
+      description: |
+        S1 `select_option` (+ `price_vnd`) tạo sản phẩm và xếp đóng gói. S2 `approve`: chép .zip sang kho sản phẩm, tạo sản phẩm Nháp + phiên bản ready.
+        S3 `approve`: lưu mô tả (`drafts.page`), sản phẩm vẫn Nháp. S4/S5 `approve`: ghi nhận. `request_changes` cần `note`, trình lại lần kế.
+      security: [{ bearer: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [select_option, approve, request_changes, cancel] }
+                option_index: { type: integer }
+                price_vnd: { type: integer, minimum: 1000, maximum: 100000000 }
+                note: { type: string }
+                drafts:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioReport' }
+        '400':
+          description: ACTION_NOT_ALLOWED, OPTION_REQUIRED, NOTE_REQUIRED, INVALID_PRICE, INVALID_DRAFTS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: GATE_NOT_OPEN, PACKAGE_INVALID (thiếu .zip, sai sha256, plugin chưa ghi phiên bản đã chạy thử)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/studio/reports/{id}/retry:
+    post:
+      tags: [studio]
+      summary: Chạy lại bước máy dựng lỗi (S1, S2)
+      security: [{ bearer: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioReport' }
+        '409':
+          description: NOTHING_TO_RETRY
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/studio/items/{id}/launch:
+    post:
+      tags: [studio]
+      summary: Mở Gate S4 (bài ra mắt) cho sản phẩm CEO đã mở bán
+      security: [{ bearer: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Báo cáo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioReport' }
+        '409':
+          description: PRODUCT_NOT_ACTIVE (sản phẩm chưa Đang bán), STUDIO_BUSY
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
   /api/v1/reminders:
     get:
       tags: [projects]
@@ -2494,6 +2661,40 @@ components:
           nullable: true
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    StudioItem:
+      type: object
+      required: [id, slug, name, type, status, price_vnd, semver, source_path, card, product_id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [plugin, skill, template, course] }
+        status: { type: string, enum: [packaging, s2, s3, listed, launched, closed] }
+        price_vnd: { type: integer }
+        semver: { type: string }
+        source_path: { type: string, description: Thư mục nguồn trên máy dựng (chỉ đọc) }
+        card: { type: object, additionalProperties: true, description: Phiếu sản phẩm Gate S1 }
+        product_id: { type: string, format: uuid, nullable: true, description: Sản phẩm Nháp trong catalog sau Gate S2 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    StudioReport:
+      type: object
+      required: [id, item_id, item_name, gate, attempt, status, payload, error, decision, decided_at, created_at, agent_job_id]
+      properties:
+        id: { type: string, format: uuid }
+        item_id: { type: string, format: uuid, nullable: true }
+        item_name: { type: string, nullable: true }
+        gate: { type: integer, minimum: 1, maximum: 5 }
+        attempt: { type: integer }
+        status: { type: string, enum: [waiting, presented, failed, decided] }
+        payload:
+          allOf: [{ $ref: '#/components/schemas/ReportPayload' }]
+          nullable: true
+        error: { type: string, nullable: true }
+        decision: { type: string, nullable: true }
+        decided_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        agent_job_id: { type: string, format: uuid, nullable: true }
     Reminder:
       type: object
       required: [id, project_id, project_code, client, kind, text, due_at, done_at, due]
@@ -2677,7 +2878,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets, build_project, qc_master], description: 'analyze_reference / gather_assets / build_project / qc_master do Skill 03-06 tạo' }
+        kind: { type: string, enum: [test_upload, write_file, project_init, analyze_reference, index_library, gather_assets, build_project, qc_master, scan_assets, package_product], description: 'analyze_reference / gather_assets / build_project / qc_master / scan_assets / package_product do Skill 03-07 tạo' }
         status: { type: string, enum: [queued, running, done, failed, blocked] }
         project_code: { type: string, nullable: true }
         footage_path: { type: string, nullable: true, description: 'Chỉ đọc (BR-06): agent chặn mọi ghi vào đây' }

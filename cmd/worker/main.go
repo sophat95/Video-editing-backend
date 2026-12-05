@@ -63,6 +63,7 @@ func main() {
 	}
 	log.Info("agent skills source (03-04)", "mode", cfg.AgentSource)
 	figStep := server.NewFigmaRunner(server.Deps{Cfg: cfg, Log: log, DB: pool})
+	studioSvc := server.NewStudioService(server.Deps{Cfg: cfg, Log: log, DB: pool, S3: s3c})
 	if err := figStep.Recover(ctx); err != nil {
 		log.Error("skill_04 figma recover", "error", err)
 	}
@@ -130,6 +131,9 @@ func main() {
 			}
 			if _, err := figStep.Drain(ctx); err != nil {
 				log.Error("skill_04 figma step", "error", err)
+			}
+			if err := studioSvc.Tick(ctx, log); err != nil {
+				log.Error("studio (skills 07-08)", "error", err)
 			}
 			if n, err := runner.Drain(ctx); err != nil {
 				log.Error("jobs", "error", err, "processed", n)

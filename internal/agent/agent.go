@@ -109,6 +109,8 @@ func validDir(d string) bool {
 
 var subDir = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 
+var studioSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
 // safeName keeps a file name to [A-Za-z0-9._-], no leading dot.
 func safeName(n string) string {
 	n = strings.TrimSpace(n)

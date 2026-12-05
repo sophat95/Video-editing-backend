@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/pricing"
 	"github.com/sophat95/Video-editing-backend/internal/project"
 	"github.com/sophat95/Video-editing-backend/internal/storage"
+	"github.com/sophat95/Video-editing-backend/internal/studio"
 )
 
 type Deps struct {
@@ -90,6 +92,26 @@ func NewAgentService(d Deps) *agent.Service {
 		svc.Store = d.AgentStore
 	} else if d.S3 != nil {
 		svc.Store = d.S3
+	}
+	return svc
+}
+
+// NewStudioService (Skills 07-08): reads agent uploads from the artifacts bucket, puts approved .zip files in the
+// products bucket and creates the catalog product as a draft.
+func NewStudioService(d Deps) *studio.Service {
+	svc := &studio.Service{DB: d.DB, Catalog: NewCatalogService(d), Mode: d.Cfg.AgentSource, ShopURL: d.Cfg.ShopURL}
+	if svc.ShopURL == "" {
+		svc.ShopURL = "http://localhost:3000"
+	}
+	if a, ok := d.AgentStore.(studio.Artifacts); ok {
+		svc.Artifacts = a
+	} else if d.S3 != nil {
+		svc.Artifacts = d.S3
+	}
+	if p, ok := d.Products.(studio.Products); ok {
+		svc.Products = p
+	} else if d.S3 != nil {
+		svc.Products = d.S3.ForBucket(d.Cfg.S3BucketProduct)
 	}
 	return svc
 }
@@ -178,6 +200,10 @@ func Router(d Deps) *gin.Engine {
 	ph.Routes(ceo)
 	ph.PublicRoutes(v1)
 	direction.Handler{Svc: &direction.Service{DB: d.DB}}.Routes(ceo)
+	studio.Handler{Svc: NewStudioService(d)}.Routes(ceo, ah.RequireFresh(), func(c *gin.Context) studio.Actor {
+		uid, _ := uuid.Parse(auth.Current(c).Subject)
+		return studio.Actor{UserID: uid, IP: c.ClientIP()}
+	})
 	lead.Handler{Svc: NewLeadService(d)}.Routes(ceo, ah.RequireFresh())
 	ch := catalog.Handler{Svc: NewCatalogService(d)}
 	ch.AdminRoutes(ceo)

@@ -310,6 +310,8 @@ type DecisionInput struct {
 	// when the niche has no standard price (QT-03 E4, GD-04).
 	ProposalText   string   `json:"proposal_text"`
 	ManualPriceUSD *float64 `json:"manual_price_usd"`
+	// Gate 6 only: drafts the CEO edited (delivery, followup, linkedin, facebook, x); missing = as presented.
+	Drafts map[string]string `json:"drafts"`
 }
 
 // Decide applies a CEO decision. Rejected attempts are logged too (E2/E3), outside the failed transaction.
@@ -356,8 +358,8 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 	}
 	var rep Report
 	var optionCount int
-	err = tx.QueryRow(ctx, `SELECT id, attempt, decided_at, COALESCE((payload->>'option_count')::int, 0) FROM gate_reports
-		WHERE project_id = $1 AND gate = $2 ORDER BY attempt DESC LIMIT 1 FOR UPDATE`, id, g).Scan(&rep.ID, &rep.Attempt, &rep.DecidedAt, &optionCount)
+	err = tx.QueryRow(ctx, `SELECT id, attempt, decided_at, COALESCE((payload->>'option_count')::int, 0), payload FROM gate_reports
+		WHERE project_id = $1 AND gate = $2 ORDER BY attempt DESC LIMIT 1 FOR UPDATE`, id, g).Scan(&rep.ID, &rep.Attempt, &rep.DecidedAt, &optionCount, &rep.Payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.New(http.StatusConflict, "GATE_NOT_OPEN", fmt.Sprintf("Báo cáo Gate %d chưa có (Skill đang chạy).", g))
 	}
@@ -407,6 +409,11 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 		col := "direction"
 		set += ", " + col + " = $3"
 		args = append(args, label)
+	}
+	if action == gate.Approve && g == 6 {
+		if err := s.finalizeDelivery(ctx, tx, p, rep.Payload, in.Drafts); err != nil {
+			return err
+		}
 	}
 	if action == gate.Cancel {
 		set += ", closed_reason = $3"

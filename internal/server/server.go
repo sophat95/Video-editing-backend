@@ -11,6 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/sophat95/Video-editing-backend/api"
+	"github.com/sophat95/Video-editing-backend/internal/agent"
 	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/catalog"
 	"github.com/sophat95/Video-editing-backend/internal/customer"
@@ -34,6 +35,8 @@ type Deps struct {
 	Store project.ObjectStore
 	// Products overrides the products bucket (tests use an in-memory store).
 	Products catalog.Store
+	// AgentStore overrides the artifacts bucket for agent uploads (tests).
+	AgentStore agent.Store
 	// PaymentSource overrides the SePay API for the reconcile job (tests).
 	PaymentSource order.Source
 	// LeadSources overrides the sources built from Cfg (tests).
@@ -75,6 +78,17 @@ func NewCustomerService(d Deps) *customer.Service {
 	}
 	return &customer.Service{DB: d.DB, Redis: d.Redis, Signer: auth.Signer{Secret: d.Cfg.JWTSecret, Issuer: d.Cfg.AppURL},
 		TTL: ttl, Pepper: d.Cfg.JWTSecret}
+}
+
+// NewAgentService: agent uploads go to the artifacts bucket (S3_BUCKET_ARTIFACTS).
+func NewAgentService(d Deps) *agent.Service {
+	svc := &agent.Service{DB: d.DB}
+	if d.AgentStore != nil {
+		svc.Store = d.AgentStore
+	} else if d.S3 != nil {
+		svc.Store = d.S3
+	}
+	return svc
 }
 
 // NewOrderService is shared by the API (orders, webhook) and the worker (expiry, reconcile).
@@ -150,6 +164,9 @@ func Router(d Deps) *gin.Engine {
 	oh.ShopRoutes(v1, cu.RequireCustomer())
 	oh.AdminRoutes(ceo, ah.RequireFresh())
 	oh.WebhookRoutes(v1)
+	ag := agent.Handler{Svc: NewAgentService(d)}
+	ag.AgentRoutes(v1, mw.RateLimit(d.Redis, "agent_register", 10, time.Minute))
+	ag.AdminRoutes(ceo, ah.RequireFresh())
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
 		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })

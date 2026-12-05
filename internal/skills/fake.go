@@ -4,15 +4,20 @@
 package skills
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // Section types match what the web report view renders.
 type Section struct {
-	Type    string     `json:"type"` // kv | table | options | text | notice | draft (editable text)
-	Title   string     `json:"title"`
+	Type  string `json:"type"` // kv | table | options | text | notice | draft (editable text) | image
+	Title string `json:"title"`
+	// Key of an image in the artifacts bucket (type image); the API adds a short-lived "url" when the report is read.
+	Key     string     `json:"key,omitempty"`
 	Rows    [][]string `json:"rows,omitempty"`
 	Cols    []string   `json:"cols,omitempty"`
 	Options []Option   `json:"options,omitempty"`
@@ -39,12 +44,30 @@ type Usage struct {
 }
 
 type Input struct {
+	// JobID and Payload let a Skill that works in several steps (Skill 03: agent, then AI) find its own state.
+	JobID                                        uuid.UUID
+	Payload                                      json.RawMessage
+	FootagePath, ReferencePath                   string
 	Code, Client, Niche, Job, Package, Direction string
 	BudgetUSD                                    float64
 	Attempt                                      int
 	ChangeNote                                   string
 	Specs                                        map[string]string
 }
+
+// Wait parks a Skill job outside the queue: "waiting" until the editing-PC agent finishes its part, "ai" until the
+// worker's AI step (run outside the job transaction) is done. Whatever the Skill wrote is kept. Msg goes to the log.
+type Wait struct {
+	Status string
+	Msg    string
+}
+
+func (w *Wait) Error() string { return "skill waits (" + w.Status + "): " + w.Msg }
+
+// StepError is a failure that is not the AI API (file missing, unreadable, agent blocked): Msg is shown as is.
+type StepError struct{ Msg string }
+
+func (e *StepError) Error() string { return e.Msg }
 
 // ErrAI simulates QT-01 E7 (AI API error / quota). The runner keeps earlier results and logs the event.
 var ErrAI = errors.New("AI API error (mô phỏng E7)")

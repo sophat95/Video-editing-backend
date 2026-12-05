@@ -12,9 +12,11 @@ import (
 
 	"github.com/sophat95/Video-editing-backend/api"
 	"github.com/sophat95/Video-editing-backend/internal/agent"
+	"github.com/sophat95/Video-editing-backend/internal/ai"
 	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/catalog"
 	"github.com/sophat95/Video-editing-backend/internal/customer"
+	"github.com/sophat95/Video-editing-backend/internal/direction"
 	"github.com/sophat95/Video-editing-backend/internal/health"
 	"github.com/sophat95/Video-editing-backend/internal/lead"
 	"github.com/sophat95/Video-editing-backend/internal/order"
@@ -91,6 +93,18 @@ func NewAgentService(d Deps) *agent.Service {
 	return svc
 }
 
+// NewAIRunner is the worker's Skill 03 AI step: OpenAI with the server key, or the fake clients without one.
+func NewAIRunner(d Deps, files direction.Files) direction.AIRunner {
+	r := direction.AIRunner{DB: d.DB, Files: files, MaxFrames: d.Cfg.VisionMaxFrames, MaxAudio: 25 << 20, Log: d.Log}
+	if d.Cfg.OpenAIKey != "" {
+		o := ai.OpenAI{Key: d.Cfg.OpenAIKey, TranscribeModel: d.Cfg.OpenAITranscribe, VisionModel: d.Cfg.OpenAIVision, Language: d.Cfg.OpenAILanguage}
+		r.Transcribe, r.Describe = o, o
+	} else {
+		r.Transcribe, r.Describe, r.Simulated = ai.Fake{}, ai.Fake{}, true
+	}
+	return r
+}
+
 // NewOrderService is shared by the API (orders, webhook) and the worker (expiry, reconcile).
 func NewOrderService(d Deps) *order.Service {
 	ttl := d.Cfg.OrderTTL
@@ -153,6 +167,7 @@ func Router(d Deps) *gin.Engine {
 	ph := pricing.Handler{Svc: &pricing.Service{DB: d.DB}}
 	ph.Routes(ceo)
 	ph.PublicRoutes(v1)
+	direction.Handler{Svc: &direction.Service{DB: d.DB}}.Routes(ceo)
 	lead.Handler{Svc: NewLeadService(d)}.Routes(ceo, ah.RequireFresh())
 	ch := catalog.Handler{Svc: NewCatalogService(d)}
 	ch.AdminRoutes(ceo)

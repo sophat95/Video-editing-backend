@@ -21,6 +21,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/internal/platform/db"
 	"github.com/sophat95/Video-editing-backend/internal/platform/logger"
 	"github.com/sophat95/Video-editing-backend/internal/server"
+	"github.com/sophat95/Video-editing-backend/internal/storage"
 )
 
 const (
@@ -50,7 +51,17 @@ func main() {
 	}
 	defer rdb.Close()
 	log.Info("worker started")
-	runner := jobs.Runner{DB: pool, Log: log}
+	s3c := storage.New(storage.Options{Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicURL, Region: cfg.S3Region,
+		AccessKey: cfg.S3AccessKey, SecretKey: cfg.S3SecretKey, Bucket: cfg.S3Bucket, ForcePathStyle: cfg.S3ForcePath, PresignTTL: cfg.S3PresignTTL})
+	runner := jobs.Runner{DB: pool, Log: log, DBSkills: jobs.DBSkills(cfg.Skill03Source, cfg.VisionMaxFrames)}
+	aiStep := server.NewAIRunner(server.Deps{Cfg: cfg, Log: log, DB: pool}, s3c)
+	if err := aiStep.Recover(ctx); err != nil {
+		log.Error("skill_03 ai recover", "error", err)
+	}
+	if aiStep.Simulated {
+		log.Warn("OPENAI_API_KEY empty: Skill 03 transcription and vision are simulated")
+	}
+	log.Info("skill_03 source", "mode", cfg.Skill03Source)
 	var sender mail.Sender = mail.LogSender{Log: log}
 	if cfg.SMTPHost != "" {
 		sender = mail.SMTPSender{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.MailFrom}
@@ -107,6 +118,9 @@ func main() {
 		case <-beat.C:
 			rdb.Set(ctx, cache.Prefix+"worker:heartbeat", time.Now().UTC().Format(time.RFC3339), 3*heartbeatEvery)
 		case <-poll.C:
+			if _, err := aiStep.Drain(ctx); err != nil {
+				log.Error("skill_03 ai step", "error", err)
+			}
 			if n, err := runner.Drain(ctx); err != nil {
 				log.Error("jobs", "error", err, "processed", n)
 			}

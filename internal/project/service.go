@@ -52,7 +52,7 @@ type Service struct {
 // rejectQueuedJobs skips jobs a worker has already locked: the worker locks job then project, so waiting on
 // them here (project already locked) would deadlock. The worker then sees the closed status and rejects the job.
 const rejectQueuedJobs = `UPDATE jobs SET status = 'rejected', error = 'project closed', finished_at = clock_timestamp()
-	WHERE id IN (SELECT id FROM jobs WHERE project_id = $1 AND status = 'queued' FOR UPDATE SKIP LOCKED)`
+	WHERE id IN (SELECT id FROM jobs WHERE project_id = $1 AND status IN ('queued', 'waiting', 'ai') FOR UPDATE SKIP LOCKED)`
 
 // maxBudgetUSD is the largest value budget_usd NUMERIC(10,2) can hold.
 const maxBudgetUSD = 99_999_999.99
@@ -85,8 +85,15 @@ type Project struct {
 	ClosedReason  *string           `json:"closed_reason"`
 	Attempt       int               `json:"attempt"`
 	Pending       bool              `json:"report_pending"`
+	LastJob       *JobState         `json:"last_job"` // latest Skill job; message only while waiting / in the AI step / failed
 	CreatedAt     time.Time         `json:"created_at"`
 	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+type JobState struct {
+	Kind    string  `json:"kind"`
+	Status  string  `json:"status"` // queued | running | waiting (editing PC) | ai (Whisper/Vision) | done | failed | rejected
+	Message *string `json:"message"`
 }
 
 type Report struct {
@@ -102,13 +109,20 @@ const projectCols = `p.id, p.code, p.client, p.niche, p.job, p.budget_usd::float
 	p.footage_path, p.reference_path, p.closed_reason, p.created_at, p.updated_at,
 	COALESCE((SELECT max(attempt) FROM gate_reports r WHERE r.project_id = p.id AND r.gate = CASE p.status
 		WHEN 'g1' THEN 1 WHEN 'g2' THEN 2 WHEN 'g3' THEN 3 WHEN 'g4' THEN 4 WHEN 'g5' THEN 5 WHEN 'g6' THEN 6 ELSE 0 END), 0),
-	EXISTS (SELECT 1 FROM jobs j WHERE j.project_id = p.id AND j.status IN ('queued', 'running'))`
+	EXISTS (SELECT 1 FROM jobs j WHERE j.project_id = p.id AND j.status IN ('queued', 'running', 'waiting', 'ai')),
+	lj.kind, lj.status, CASE WHEN lj.status IN ('waiting', 'ai', 'failed') THEN (SELECT e.message FROM project_events e WHERE e.project_id = p.id
+		AND e.kind IN ('waiting', 'skill_error', 'ai_error') AND e.detail->>'job_id' = lj.id::text ORDER BY e.id DESC LIMIT 1) END`
+
+// projectFrom joins the latest Skill job of each project (used with projectCols).
+const projectFrom = ` FROM projects p LEFT JOIN LATERAL (SELECT j.id, j.kind, j.status FROM jobs j WHERE j.project_id = p.id
+	ORDER BY j.created_at DESC LIMIT 1) lj ON true`
 
 func scanProject(row pgx.Row) (*Project, error) {
 	p := &Project{}
 	var specs []byte
+	var jobKind, jobStatus, jobMsg *string
 	err := row.Scan(&p.ID, &p.Code, &p.Client, &p.Niche, &p.Job, &p.BudgetUSD, &p.Status, &p.Package, &p.Direction, &specs,
-		&p.FootagePath, &p.ReferencePath, &p.ClosedReason, &p.CreatedAt, &p.UpdatedAt, &p.Attempt, &p.Pending)
+		&p.FootagePath, &p.ReferencePath, &p.ClosedReason, &p.CreatedAt, &p.UpdatedAt, &p.Attempt, &p.Pending, &jobKind, &jobStatus, &jobMsg)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrProjectNotFound
 	}
@@ -119,6 +133,9 @@ func scanProject(row pgx.Row) (*Project, error) {
 	_ = json.Unmarshal(specs, &p.ClientSpecs)
 	p.StatusLabel = gate.Labels[p.Status]
 	p.OpenGate = gate.OpenGate(p.Status)
+	if jobKind != nil && jobStatus != nil {
+		p.LastJob = &JobState{Kind: *jobKind, Status: *jobStatus, Message: jobMsg}
+	}
 	return p, nil
 }
 
@@ -128,7 +145,7 @@ func (s *Service) List(ctx context.Context, filter string) ([]Project, error) {
 	if where == "" {
 		where = "p.status NOT IN ('done','closed')"
 	}
-	rows, err := s.DB.Query(ctx, `SELECT `+projectCols+` FROM projects p WHERE `+where+` ORDER BY p.updated_at DESC LIMIT 200`)
+	rows, err := s.DB.Query(ctx, `SELECT `+projectCols+projectFrom+` WHERE `+where+` ORDER BY p.updated_at DESC LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +162,7 @@ func (s *Service) List(ctx context.Context, filter string) ([]Project, error) {
 }
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Project, error) {
-	return scanProject(s.DB.QueryRow(ctx, `SELECT `+projectCols+` FROM projects p WHERE p.id = $1`, id))
+	return scanProject(s.DB.QueryRow(ctx, `SELECT `+projectCols+projectFrom+` WHERE p.id = $1`, id))
 }
 
 // LatestReport returns the newest attempt for a gate, or nil.
@@ -156,6 +173,9 @@ func (s *Service) LatestReport(ctx context.Context, id uuid.UUID, g int) (*Repor
 		Scan(&r.ID, &r.Gate, &r.Attempt, &r.Payload, &r.DecidedAt, &r.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		r.Payload = s.withImageURLs(ctx, r.Payload)
 	}
 	return r, err
 }
@@ -319,7 +339,7 @@ func (s *Service) decide(ctx context.Context, id uuid.UUID, g int, in DecisionIn
 		return err
 	}
 	defer tx.Rollback(ctx)
-	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+` FROM projects p WHERE p.id = $1 FOR UPDATE OF p`, id))
+	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+projectFrom+` WHERE p.id = $1 FOR UPDATE OF p`, id))
 	if err != nil {
 		return err
 	}
@@ -500,7 +520,7 @@ func (s *Service) ClientResponse(ctx context.Context, id uuid.UUID, in ClientRes
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+` FROM projects p WHERE p.id = $1 FOR UPDATE OF p`, id))
+	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+projectFrom+` WHERE p.id = $1 FOR UPDATE OF p`, id))
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +568,7 @@ func (s *Service) Cancel(ctx context.Context, id uuid.UUID, reason string, who A
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+` FROM projects p WHERE p.id = $1 FOR UPDATE OF p`, id))
+	p, err := scanProject(tx.QueryRow(ctx, `SELECT `+projectCols+projectFrom+` WHERE p.id = $1 FOR UPDATE OF p`, id))
 	if err != nil {
 		return nil, err
 	}

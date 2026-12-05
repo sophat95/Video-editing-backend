@@ -44,7 +44,7 @@ func CardForNiche(ctx context.Context, q Querier, niche string) (*RateCard, erro
 }
 
 func LinksForNiche(ctx context.Context, q Querier, niche string) ([]string, error) {
-	rows, err := q.Query(ctx, `SELECT url FROM portfolio_links WHERE niche = $1 ORDER BY created_at LIMIT 3`, niche)
+	rows, err := q.Query(ctx, `SELECT url FROM portfolio_links WHERE niche = $1 ORDER BY created_at DESC LIMIT 3`, niche)
 	if err != nil {
 		return nil, err
 	}

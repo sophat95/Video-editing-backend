@@ -29,6 +29,7 @@ func (h Handler) ShopRoutes(g *gin.RouterGroup, requireCustomer gin.HandlerFunc)
 	s.POST("/orders", h.create)
 	s.GET("/orders/:code", h.get)
 	s.GET("/me/products", h.owned)
+	s.POST("/me/products/:slug/download", h.download)
 }
 
 // AdminRoutes: reads need the CEO MFA session; anything about money also needs a fresh check (architecture §8).
@@ -37,6 +38,8 @@ func (h Handler) AdminRoutes(g *gin.RouterGroup, fresh gin.HandlerFunc) {
 	g.GET("/admin/orders/:id/events", h.events)
 	g.POST("/admin/orders/:id/confirm", fresh, h.confirm)
 	g.POST("/admin/orders/:id/refunded", fresh, h.refunded)
+	g.GET("/admin/students", h.students)
+	g.POST("/admin/students/:code/joined", h.joined)
 	g.GET("/admin/bank-transactions", h.txns)
 	g.POST("/admin/bank-transactions/:id/resolve", fresh, h.resolve)
 	g.POST("/admin/payments/reconcile", h.reconcile)
@@ -82,6 +85,21 @@ func (h Handler) get(c *gin.Context) {
 func (h Handler) owned(c *gin.Context) {
 	items, err := h.Svc.Owned(c.Request.Context(), customer.Current(c).ID)
 	reply(c, http.StatusOK, gin.H{"items": items}, err)
+}
+
+func (h Handler) download(c *gin.Context) {
+	d, err := h.Svc.Download(c.Request.Context(), customer.Current(c).ID, c.Param("slug"), c.ClientIP())
+	reply(c, http.StatusOK, d, err)
+}
+
+func (h Handler) students(c *gin.Context) {
+	items, err := h.Svc.Students(c.Request.Context(), c.Query("q"), c.Query("status"))
+	reply(c, http.StatusOK, gin.H{"items": items}, err)
+}
+
+func (h Handler) joined(c *gin.Context) {
+	st, err := h.Svc.MarkJoined(c.Request.Context(), c.Param("code"), ceo(c))
+	reply(c, http.StatusOK, st, err)
 }
 
 func (h Handler) list(c *gin.Context) {

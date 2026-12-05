@@ -56,6 +56,7 @@ type Config struct {
 
 	// Orders and SePay (QT-08). Bank fields build the VietQR; the webhook secret verifies X-Sepay-Signature.
 	OrderTTL             time.Duration
+	DownloadTTL          time.Duration
 	SepayAPIKey          string
 	SepayAPIURL          string
 	SepayWebhookSecret   string
@@ -161,6 +162,12 @@ func Load() (Config, error) {
 		return c, errors.New("ORDER_TTL_HOURS must be 1-720")
 	}
 	c.OrderTTL = time.Duration(h) * time.Hour
+	if c.DownloadTTL, err = duration("DOWNLOAD_LINK_TTL", "24h"); err != nil {
+		return c, err
+	}
+	if c.DownloadTTL < time.Minute || c.DownloadTTL > 7*24*time.Hour {
+		return c, errors.New("DOWNLOAD_LINK_TTL must be between 1m and 168h (S3 presign limit)")
+	}
 	var errs []error
 	for _, src := range c.LeadSources {
 		if src != "fixture" && src != "reddit" && src != "freelancer" {

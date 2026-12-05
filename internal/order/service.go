@@ -48,6 +48,9 @@ type Service struct {
 	Bank    Bank
 	TTL     time.Duration // ORDER_TTL_HOURS (GD-04: 24 h)
 	ShopURL string
+	// Files signs download links; DownloadTTL = DOWNLOAD_LINK_TTL (GD-05: 24 h).
+	Files       DownloadStore
+	DownloadTTL time.Duration
 }
 
 const orderCols = `o.id::text, o.code, p.slug, p.name, o.amount_vnd, o.received_vnd, o.refund_due_vnd, o.status, o.expires_at, o.paid_at, o.created_at, c.email, o.note`
@@ -126,29 +129,6 @@ func (s *Service) ForCustomer(ctx context.Context, customerID uuid.UUID, code st
 		o.CustomerEmail = ""
 	}
 	return o, err
-}
-
-type Owned struct {
-	Slug          string    `json:"slug"`
-	Name          string    `json:"name"`
-	Type          string    `json:"type"`
-	MajorVersion  *int      `json:"major_version"`
-	LatestVersion *string   `json:"latest_version"`
-	OrderCode     string    `json:"order_code"`
-	GrantedAt     time.Time `json:"granted_at"`
-}
-
-// Owned lists active entitlements; downloads arrive in wave 9.
-func (s *Service) Owned(ctx context.Context, customerID uuid.UUID) ([]Owned, error) {
-	rows, err := s.DB.Query(ctx, `SELECT p.slug, p.name, p.type, e.major_version,
-		(SELECT v.semver FROM product_versions v WHERE v.product_id = p.id AND v.status = 'ready' ORDER BY string_to_array(v.semver, '.')::int[] DESC LIMIT 1),
-		o.code, e.granted_at
-		FROM entitlements e JOIN products p ON p.id = e.product_id JOIN orders o ON o.id = e.order_id
-		WHERE e.customer_id = $1 AND e.revoked_at IS NULL ORDER BY e.granted_at DESC`, customerID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[Owned])
 }
 
 // ExpireDue moves unpaid orders past their 24 h to Hết hạn (E8). A late exact payment still opens them (E9).
@@ -279,22 +259,26 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, txnID int64, o *Order, a
 var nameKeep = regexp.MustCompile(`[^\p{L}\p{M}\p{N} .,:()+&'/!?-]+`)
 
 // grant gives access (step 25) and queues the confirmation email (step 26). A re-purchase after a refund re-activates.
+// Files: the current version is recorded (free updates inside its major, GD-06). Courses: a student code (BR-08).
 func (s *Service) grant(ctx context.Context, tx pgx.Tx, o *Order) error {
-	var major *int
+	var typ, groupLink string
 	var semver *string
-	if err := tx.QueryRow(ctx, `SELECT (SELECT v.semver FROM product_versions v WHERE v.product_id = p.id AND v.status = 'ready'
-		ORDER BY string_to_array(v.semver, '.')::int[] DESC LIMIT 1) FROM products p WHERE p.slug = $1 AND p.type <> 'course'`, o.ProductSlug).Scan(&semver); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `SELECT p.type, p.group_link, (SELECT v.semver FROM product_versions v WHERE v.product_id = p.id AND v.status = 'ready'
+		ORDER BY string_to_array(v.semver, '.')::int[] DESC LIMIT 1) FROM products p WHERE p.slug = $1`, o.ProductSlug).Scan(&typ, &groupLink, &semver); err != nil {
 		return err
 	}
-	if semver != nil {
+	var major *int
+	if typ == "course" {
+		semver = nil
+	} else if semver != nil {
 		if m, err := strconv.Atoi(strings.SplitN(*semver, ".", 2)[0]); err == nil {
 			major = &m
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO entitlements (customer_id, product_id, order_id, major_version)
-		SELECT customer_id, product_id, id, $2 FROM orders WHERE id = $1
-		ON CONFLICT (customer_id, product_id) DO UPDATE SET order_id = EXCLUDED.order_id, major_version = EXCLUDED.major_version, revoked_at = NULL, granted_at = NOW()`,
-		o.ID, major); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO entitlements (customer_id, product_id, order_id, major_version, purchased_version)
+		SELECT customer_id, product_id, id, $2, $3 FROM orders WHERE id = $1
+		ON CONFLICT (customer_id, product_id) DO UPDATE SET order_id = EXCLUDED.order_id, major_version = EXCLUDED.major_version,
+		purchased_version = EXCLUDED.purchased_version, revoked_at = NULL, granted_at = NOW()`, o.ID, major, semver); err != nil {
 		return err
 	}
 	name := strings.Join(strings.Fields(nameKeep.ReplaceAllString(o.ProductName, " ")), " ")
@@ -304,6 +288,23 @@ func (s *Service) grant(ctx context.Context, tx pgx.Tx, o *Order) error {
 	if name == "" {
 		name = "sản phẩm"
 	}
-	return mail.Enqueue(ctx, tx, o.CustomerEmail, "order_paid", map[string]string{"code": o.Code, "amount": VND(o.AmountVND), "product": name,
-		"link": strings.TrimRight(s.ShopURL, "/") + "/?screen=library"})
+	library := strings.TrimRight(s.ShopURL, "/") + "/?screen=library"
+	fields := map[string]string{"code": o.Code, "amount": VND(o.AmountVND), "product": name, "link": library}
+	if typ != "course" {
+		return mail.Enqueue(ctx, tx, o.CustomerEmail, "order_paid", fields)
+	}
+	var student string
+	if err := tx.QueryRow(ctx, `INSERT INTO student_codes (order_id, customer_id, product_id) SELECT id, customer_id, product_id FROM orders WHERE id = $1
+		ON CONFLICT (order_id) DO UPDATE SET order_id = EXCLUDED.order_id RETURNING code`, o.ID).Scan(&student); err != nil {
+		return err
+	}
+	if err := logEvent(ctx, tx, &o.ID, nil, System, "student_code", "Cấp mã học viên "+student); err != nil {
+		return err
+	}
+	fields["student"] = student
+	fields["group"] = library // no group link yet: the library page shows it once the CEO adds one
+	if mail.GroupLinkOK(groupLink) {
+		fields["group"] = groupLink
+	}
+	return mail.Enqueue(ctx, tx, o.CustomerEmail, "order_paid_course", fields)
 }

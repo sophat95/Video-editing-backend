@@ -1201,7 +1201,7 @@ paths:
   /api/v1/shop/me/products:
     get:
       tags: [shop]
-      summary: Sản phẩm khách đang sở hữu (link tải ở Đợt 9)
+      summary: Sản phẩm khách đang sở hữu, bản tải được, có bản mới, mã học viên
       security: [{ shopCookie: [] }]
       responses:
         '200':
@@ -1215,6 +1215,91 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/OwnedProduct' } }
         '401':
           description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/shop/me/products/{slug}/download:
+    post:
+      tags: [shop]
+      summary: Link tải mới (hạn DOWNLOAD_LINK_TTL, mặc định 24 giờ) cho bản mới nhất trong số chính đã mua (GD-05, GD-06)
+      description: |
+        Mỗi lần bấm tạo link mới (E10) và ghi vào `downloads`. Sản phẩm Ngừng bán vẫn tải được cho người đã mua (BR-11).
+      security: [{ shopCookie: [] }]
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Link tải
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadLink' }
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '403':
+          description: NOT_OWNED (E1, kể cả đơn đã hoàn tiền)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: NOT_DOWNLOADABLE (khóa học)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503':
+          description: STORAGE_UNAVAILABLE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/admin/students:
+    get:
+      tags: [payments]
+      summary: Học viên (mã HV-xxxx) để CEO đối chiếu khi duyệt vào nhóm kín
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: q, in: query, schema: { type: string, description: 'Một phần mã học viên hoặc email' } }
+        - { name: status, in: query, schema: { type: string, enum: [all, waiting, joined] } }
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Student' } }
+        '400':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+  /api/v1/admin/students/{code}/joined:
+    post:
+      tags: [payments]
+      summary: CEO đánh dấu học viên đã vào nhóm kín (ghi vào lịch sử đơn)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string, example: HV-0042 } }
+      responses:
+        '200':
+          description: Học viên sau khi đánh dấu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Student' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '404':
+          description: STUDENT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: STUDENT_ALREADY_JOINED, ORDER_STATE (đơn đã hoàn tiền)
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
@@ -1931,15 +2016,43 @@ components:
         ready: { type: boolean }
     OwnedProduct:
       type: object
-      required: [slug, name, type, major_version, latest_version, order_code, granted_at]
+      required: [slug, name, type, order_code, granted_at, purchased_version, download_version, last_downloaded, has_update, new_major, student_code, joined_group_at, lesson_count]
       properties:
         slug: { type: string }
         name: { type: string }
         type: { $ref: '#/components/schemas/ProductType' }
-        major_version: { type: integer, nullable: true, description: 'Cập nhật miễn phí trong cùng số chính (GD-06)' }
-        latest_version: { type: string, nullable: true }
         order_code: { type: string }
         granted_at: { type: string, format: date-time }
+        purchased_version: { type: string, nullable: true, description: 'Bản hiện hành lúc thanh toán' }
+        download_version: { type: string, nullable: true, description: 'Bản mới nhất cùng số chính (tải miễn phí, GD-06)' }
+        last_downloaded: { type: string, nullable: true }
+        has_update: { type: boolean, description: '"Có bản mới" so với bản tải gần nhất (hoặc bản đã mua)' }
+        new_major: { type: string, nullable: true, description: 'Có số chính mới hơn: phải mua mới' }
+        student_code: { type: string, nullable: true, example: HV-0042 }
+        joined_group_at: { type: string, format: date-time, nullable: true }
+        group_link: { type: string, description: 'Chỉ khóa học, chỉ người mua thấy' }
+        lesson_count: { type: integer }
+    DownloadLink:
+      type: object
+      required: [url, file_name, version, expires_at]
+      properties:
+        url: { type: string, description: 'Presigned GET MinIO (Content-Disposition attachment)' }
+        file_name: { type: string }
+        version: { type: string }
+        expires_at: { type: string, format: date-time }
+    Student:
+      type: object
+      required: [code, email, name, course, order_code, revoked, joined_group_at, joined_by, created_at]
+      properties:
+        code: { type: string }
+        email: { type: string }
+        name: { type: string }
+        course: { type: string }
+        order_code: { type: string }
+        revoked: { type: boolean, description: 'Đơn đã hoàn tiền' }
+        joined_group_at: { type: string, format: date-time, nullable: true }
+        joined_by: { type: string, nullable: true, description: 'Email CEO đã duyệt' }
+        created_at: { type: string, format: date-time }
     BankTransaction:
       type: object
       required: [id, sepay_id, source, gateway, amount_vnd, content, transaction_at, order_code, status, resolved_note, resolved_at, created_at]

@@ -106,6 +106,10 @@ func (m *memStore) PresignPut(_ context.Context, key string, size int64, _ strin
 	return fmt.Sprintf("http://minio.test/products/%s?size=%d&X-Amz-Signature=test", key, size), nil
 }
 
+func (m *memStore) PresignDownload(_ context.Context, key, fileName string, ttl time.Duration) (string, error) {
+	return fmt.Sprintf("http://minio.test/products/%s?file=%s&X-Amz-Expires=%d", key, fileName, int(ttl.Seconds())), nil
+}
+
 func (m *memStore) Open(_ context.Context, key string) (io.ReadCloser, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -87,8 +87,14 @@ func NewOrderService(d Deps) *order.Service {
 	if shopURL == "" {
 		shopURL = "http://localhost:3000"
 	}
-	return &order.Service{DB: d.DB, TTL: ttl, ShopURL: shopURL,
+	svc := &order.Service{DB: d.DB, TTL: ttl, ShopURL: shopURL, DownloadTTL: d.Cfg.DownloadTTL,
 		Bank: order.Bank{Code: d.Cfg.SepayBankCode, AccountNo: d.Cfg.SepayAccountNo, AccountName: d.Cfg.SepayAccountName}}
+	if f, ok := d.Products.(order.DownloadStore); ok {
+		svc.Files = f
+	} else if d.S3 != nil {
+		svc.Files = d.S3.ForBucket(d.Cfg.S3BucketProduct)
+	}
+	return svc
 }
 
 // NewReconciler reads the SePay API when SEPAY_API_KEY is set; nil otherwise (only the webhook then).

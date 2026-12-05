@@ -96,6 +96,16 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 
 var ErrNoObject = errors.New("object not found")
 
+// PresignDownload signs a GET valid for ttl that makes the browser save the file under fileName.
+func (c *Client) PresignDownload(ctx context.Context, key, fileName string, ttl time.Duration) (string, error) {
+	r, err := c.Presign.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key),
+		ResponseContentDisposition: aws.String(`attachment; filename="` + fileName + `"`)}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return r.URL, nil
+}
+
 // PresignGet returns a time-limited download link signed for the public endpoint.
 func (c *Client) PresignGet(ctx context.Context, key string) (string, error) {
 	r, err := c.Presign.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.Bucket), Key: aws.String(key)}, s3.WithPresignExpires(c.TTL))

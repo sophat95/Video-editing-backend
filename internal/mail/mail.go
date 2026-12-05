@@ -31,7 +31,21 @@ var Templates = map[string]Template{
 			"code":    regexp.MustCompile(`^CAO[0-9]{4,10}$`),
 			"amount":  regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){0,4}$`),
 			"product": productNameRe,
-			"link":    regexp.MustCompile(`^https?://[A-Za-z0-9.:/_?=&%-]{1,300}$`),
+			"link":    linkRe,
+		},
+	},
+	"order_paid_course": {
+		Subject: "Đã nhận thanh toán đơn {{code}} - mã học viên {{student}}",
+		Body: "Xin chào,\n\nCreative Agency OS đã nhận {{amount}}đ cho đơn {{code}}: {{product}}.\n\n" +
+			"Mã học viên của bạn: {{student}}\nXin vào nhóm học kín tại: {{group}}\nKhi xin vào nhóm, ghi mã học viên để được duyệt.\n\n" +
+			"Khóa học cũng có trong mục \"Sản phẩm của tôi\": {{link}}\n\nCreative Agency OS",
+		Fields: map[string]*regexp.Regexp{
+			"code":    regexp.MustCompile(`^CAO[0-9]{4,10}$`),
+			"amount":  regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){0,4}$`),
+			"product": productNameRe,
+			"student": regexp.MustCompile(`^HV-[0-9]{4,8}$`),
+			"group":   linkRe,
+			"link":    linkRe,
 		},
 	},
 	"otp": {
@@ -43,6 +57,7 @@ var Templates = map[string]Template{
 }
 
 var (
+	linkRe             = regexp.MustCompile(`^https?://[A-Za-z0-9.:/_?=&%~#+-]{1,300}$`)
 	productNameRe      = regexp.MustCompile(`^[\p{L}\p{M}\p{N} .,:()+&'/!?-]{1,120}$`)
 	ErrUnknownTemplate = errors.New("mail: unknown template")
 	ErrBadField        = errors.New("mail: missing or invalid field")
@@ -88,3 +103,6 @@ func Enqueue(ctx context.Context, db Execer, to, template string, fields map[str
 }
 
 var _ Execer = (pgx.Tx)(nil)
+
+// GroupLinkOK says whether a CEO-entered group link can go into an email as is.
+func GroupLinkOK(u string) bool { return linkRe.MatchString(u) }

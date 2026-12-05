@@ -243,6 +243,9 @@ func (h Handler) Reauth(c *gin.Context) {
 }
 
 // RequireAuth accepts any valid admin session, including one that has not enrolled TOTP yet.
+// ErrWrongAudience: a shop (buyer) token on a CEO route.
+var ErrWrongAudience = httpx.New(http.StatusForbidden, "FORBIDDEN", "Tài khoản khách mua không có quyền ở đây.")
+
 func (h Handler) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
@@ -252,6 +255,9 @@ func (h Handler) RequireAuth() gin.HandlerFunc {
 		}
 		cl, err := h.Svc.Authenticate(c.Request.Context(), raw)
 		if err != nil {
+			if _, shopErr := h.Svc.Signer.ParseShop(raw); shopErr == nil { // a buyer's token is valid, just not here (D7-02)
+				err = ErrWrongAudience
+			}
 			httpx.Abort(c, err)
 			return
 		}

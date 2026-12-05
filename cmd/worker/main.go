@@ -15,6 +15,7 @@ import (
 
 	"github.com/sophat95/Video-editing-backend/internal/jobs"
 	"github.com/sophat95/Video-editing-backend/internal/lead"
+	"github.com/sophat95/Video-editing-backend/internal/mail"
 	"github.com/sophat95/Video-editing-backend/internal/platform/cache"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	"github.com/sophat95/Video-editing-backend/internal/platform/db"
@@ -49,6 +50,13 @@ func main() {
 	defer rdb.Close()
 	log.Info("worker started")
 	runner := jobs.Runner{DB: pool, Log: log}
+	var sender mail.Sender = mail.LogSender{Log: log}
+	if cfg.SMTPHost != "" {
+		sender = mail.SMTPSender{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.MailFrom}
+	} else {
+		log.Warn("SMTP_HOST empty: dev mailbox, mail is written to this log and not sent")
+	}
+	outbox := mail.Outbox{DB: pool, Sender: sender, Log: log}
 	leads := &lead.Service{DB: pool, Sources: lead.SourcesFromConfig(cfg), Scorer: lead.RuleScorer{}, Log: log}
 	if err := leads.RecoverStale(ctx); err != nil {
 		log.Error("lead recover", "error", err)
@@ -85,6 +93,9 @@ func main() {
 			}
 			if _, err := leads.RunNext(ctx); err != nil {
 				log.Error("lead scan", "error", err)
+			}
+			if _, err := outbox.Drain(ctx); err != nil {
+				log.Error("mail outbox", "error", err)
 			}
 		}
 	}

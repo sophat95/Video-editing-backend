@@ -13,6 +13,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/api"
 	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/catalog"
+	"github.com/sophat95/Video-editing-backend/internal/customer"
 	"github.com/sophat95/Video-editing-backend/internal/health"
 	"github.com/sophat95/Video-editing-backend/internal/lead"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
@@ -63,6 +64,16 @@ func NewCatalogService(d Deps) *catalog.Service {
 	return svc
 }
 
+// NewCustomerService signs buyer sessions with the same secret and issuer as the admin, under its own audience.
+func NewCustomerService(d Deps) *customer.Service {
+	ttl := d.Cfg.ShopTokenTTL
+	if ttl <= 0 {
+		ttl = 30 * 24 * time.Hour
+	}
+	return &customer.Service{DB: d.DB, Redis: d.Redis, Signer: auth.Signer{Secret: d.Cfg.JWTSecret, Issuer: d.Cfg.AppURL},
+		TTL: ttl, Pepper: d.Cfg.JWTSecret}
+}
+
 // NewLeadService is shared by the API (paste, "Quét ngay", Gate 1 decision) and the worker (scans).
 func NewLeadService(d Deps) *lead.Service {
 	src := d.LeadSources
@@ -90,11 +101,15 @@ func Router(d Deps) *gin.Engine {
 
 	ceo := v1.Group("", ah.RequireAuth(), auth.RequireMFA())
 	project.Handler{Svc: NewProjectService(d)}.Routes(ceo, ah.RequireFresh())
-	pricing.Handler{Svc: &pricing.Service{DB: d.DB}}.Routes(ceo)
+	ph := pricing.Handler{Svc: &pricing.Service{DB: d.DB}}
+	ph.Routes(ceo)
+	ph.PublicRoutes(v1)
 	lead.Handler{Svc: NewLeadService(d)}.Routes(ceo, ah.RequireFresh())
 	ch := catalog.Handler{Svc: NewCatalogService(d)}
 	ch.AdminRoutes(ceo)
 	ch.PublicRoutes(v1)
+	// Shop buyers (aud=cao-shop): OTP sign-in limited per IP on top of the per-email limits in the service.
+	customer.Handler{Svc: NewCustomerService(d), Production: d.Cfg.IsProduction()}.Routes(v1, mw.RateLimit(d.Redis, "shop_auth", 30, time.Minute))
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
 		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })

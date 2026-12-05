@@ -106,14 +106,15 @@ func (s *Service) SaveCard(ctx context.Context, id *uuid.UUID, c RateCard) (*Rat
 }
 
 type Link struct {
-	ID    uuid.UUID `json:"id"`
-	Niche string    `json:"niche"`
-	Title string    `json:"title"`
-	URL   string    `json:"url"`
+	ID       uuid.UUID `json:"id"`
+	Niche    string    `json:"niche"`
+	Title    string    `json:"title"`
+	URL      string    `json:"url"`
+	IsPublic bool      `json:"is_public"`
 }
 
 func (s *Service) Links(ctx context.Context) ([]Link, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, niche, title, url FROM portfolio_links ORDER BY niche, created_at`)
+	rows, err := s.DB.Query(ctx, `SELECT id, niche, title, url, is_public FROM portfolio_links ORDER BY niche, created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +129,7 @@ func (s *Service) AddLink(ctx context.Context, l Link) (*Link, error) {
 		return nil, httpx.New(http.StatusBadRequest, "INVALID_PORTFOLIO_LINK", "Cần ngách (1 trong 4), tiêu đề và link http(s).")
 	}
 	err = s.DB.QueryRow(ctx, `INSERT INTO portfolio_links (niche, title, url) VALUES ($1,$2,$3) RETURNING id`, l.Niche, l.Title, l.URL).Scan(&l.ID)
+	l.IsPublic = false
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return nil, ErrLinkDuplicate
@@ -136,6 +138,33 @@ func (s *Service) AddLink(ctx context.Context, l Link) (*Link, error) {
 		return nil, err
 	}
 	return &l, nil
+}
+
+// SetPublic shows or hides a portfolio item on the landing (M12.2). The CEO ticks it only when the client of that
+// project agreed (QT-07 Q-01); new links start private.
+func (s *Service) SetPublic(ctx context.Context, id uuid.UUID, public bool) (*Link, error) {
+	l := &Link{}
+	err := s.DB.QueryRow(ctx, `UPDATE portfolio_links SET is_public = $2 WHERE id = $1 RETURNING id, niche, title, url, is_public`, id, public).
+		Scan(&l.ID, &l.Niche, &l.Title, &l.URL, &l.IsPublic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrLinkNotFound
+	}
+	return l, err
+}
+
+// PublicLink is what the landing shows (D7-06): only items marked public.
+type PublicLink struct {
+	Niche string `json:"niche"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+func (s *Service) PublicLinks(ctx context.Context) ([]PublicLink, error) {
+	rows, err := s.DB.Query(ctx, `SELECT niche, title, url FROM portfolio_links WHERE is_public ORDER BY created_at DESC LIMIT 60`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PublicLink])
 }
 
 func (s *Service) DeleteLink(ctx context.Context, id uuid.UUID) error {
@@ -155,6 +184,40 @@ func (h Handler) Routes(g *gin.RouterGroup) {
 	g.GET("/portfolio-links", h.listLinks)
 	g.POST("/portfolio-links", h.addLink)
 	g.DELETE("/portfolio-links/:id", h.deleteLink)
+	g.PUT("/portfolio-links/:id/public", h.setPublic)
+}
+
+// PublicRoutes need no login.
+func (h Handler) PublicRoutes(g *gin.RouterGroup) { g.GET("/public/portfolio", h.publicLinks) }
+
+func (h Handler) setPublic(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.Abort(c, ErrLinkNotFound)
+		return
+	}
+	var in struct {
+		IsPublic *bool `json:"is_public"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.IsPublic == nil {
+		httpx.Abort(c, httpx.ErrBadRequest)
+		return
+	}
+	l, err := h.Svc.SetPublic(c.Request.Context(), id, *in.IsPublic)
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, l)
+}
+
+func (h Handler) publicLinks(c *gin.Context) {
+	items, err := h.Svc.PublicLinks(c.Request.Context())
+	if err != nil {
+		httpx.Abort(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
 func (h Handler) listCards(c *gin.Context) {

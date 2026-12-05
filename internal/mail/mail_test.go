@@ -39,7 +39,7 @@ func TestD7_04_TemplatesOnly(t *testing.T) {
 
 // D7-04: only the shop side may import mail. Skills, pricing, leads and anything AI-facing must not.
 func TestD7_04_OnlyShopModulesImportMail(t *testing.T) {
-	allowed := map[string]bool{"mail": true, "customer": true, "server": true, "worker": true}
+	allowed := map[string]bool{"mail": true, "customer": true, "order": true, "server": true, "worker": true}
 	const path = "github.com/sophat95/Video-editing-backend/internal/mail"
 	root, _ := filepath.Abs("../..")
 	checked := 0

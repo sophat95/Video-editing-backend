@@ -211,6 +211,16 @@ const claimsKey = "auth_claims"
 
 func claims(c *gin.Context) *Claims { return c.MustGet(claimsKey).(*Claims) }
 
+// CurrentUserID is the CEO behind the request (after RequireAuth), for audit trails in other modules.
+func CurrentUserID(c *gin.Context) (uuid.UUID, bool) {
+	v, ok := c.Get(claimsKey)
+	if !ok {
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(v.(*Claims).Subject)
+	return id, err == nil
+}
+
 // Current returns the verified claims of the request (only after RequireAuth).
 func Current(c *gin.Context) *Claims { return claims(c) }
 

@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +53,16 @@ type Config struct {
 	SMTPUser     string
 	SMTPPass     string
 	MailFrom     string
+
+	// Orders and SePay (QT-08). Bank fields build the VietQR; the webhook secret verifies X-Sepay-Signature.
+	OrderTTL             time.Duration
+	SepayAPIKey          string
+	SepayAPIURL          string
+	SepayWebhookSecret   string
+	SepayBankCode        string
+	SepayAccountNo       string
+	SepayAccountName     string
+	PaymentReconcileCron string
 }
 
 func list(key, def string) []string {
@@ -105,14 +117,21 @@ func Load() (Config, error) {
 		RedditSecret:    os.Getenv("REDDIT_CLIENT_SECRET"),
 		FreelancerToken: os.Getenv("FREELANCER_OAUTH_TOKEN"),
 		// Q-03 (Freelancer keywords per niche) is open: one query per niche until the CEO lists them.
-		RedditSubreddits:  list("REDDIT_SUBREDDITS", "forhire,VideoEditing,motiongraphics"),
-		FreelancerQueries: list("FREELANCER_QUERIES", "motion graphics,blender 3d animation,real estate video,talking head video editing"),
-		ShopURL:           env("SHOP_URL", "http://localhost:3000"),
-		SMTPHost:          os.Getenv("SMTP_HOST"),
-		SMTPPort:          env("SMTP_PORT", "587"),
-		SMTPUser:          os.Getenv("SMTP_USER"),
-		SMTPPass:          os.Getenv("SMTP_PASS"),
-		MailFrom:          env("MAIL_FROM", "Creative Agency OS <no-reply@localhost>"),
+		RedditSubreddits:     list("REDDIT_SUBREDDITS", "forhire,VideoEditing,motiongraphics"),
+		FreelancerQueries:    list("FREELANCER_QUERIES", "motion graphics,blender 3d animation,real estate video,talking head video editing"),
+		ShopURL:              env("SHOP_URL", "http://localhost:3000"),
+		SMTPHost:             os.Getenv("SMTP_HOST"),
+		SMTPPort:             env("SMTP_PORT", "587"),
+		SMTPUser:             os.Getenv("SMTP_USER"),
+		SMTPPass:             os.Getenv("SMTP_PASS"),
+		MailFrom:             env("MAIL_FROM", "Creative Agency OS <no-reply@localhost>"),
+		SepayAPIKey:          os.Getenv("SEPAY_API_KEY"),
+		SepayAPIURL:          env("SEPAY_API_URL", "https://my.sepay.vn"),
+		SepayWebhookSecret:   os.Getenv("SEPAY_WEBHOOK_SECRET"),
+		SepayBankCode:        os.Getenv("SEPAY_BANK_CODE"),
+		SepayAccountNo:       os.Getenv("SEPAY_ACCOUNT_NO"),
+		SepayAccountName:     os.Getenv("SEPAY_ACCOUNT_NAME"),
+		PaymentReconcileCron: env("PAYMENT_RECONCILE_CRON", "*/10 * * * *"),
 	}
 	defSources := "fixture"
 	if c.IsProduction() {
@@ -137,6 +156,11 @@ func Load() (Config, error) {
 	if c.ShopTokenTTL, err = duration("SHOP_SESSION_TTL", "720h"); err != nil {
 		return c, err
 	}
+	h, err := strconv.Atoi(env("ORDER_TTL_HOURS", "24"))
+	if err != nil || h < 1 || h > 720 {
+		return c, errors.New("ORDER_TTL_HOURS must be 1-720")
+	}
+	c.OrderTTL = time.Duration(h) * time.Hour
 	var errs []error
 	for _, src := range c.LeadSources {
 		if src != "fixture" && src != "reddit" && src != "freelancer" {
@@ -145,6 +169,12 @@ func Load() (Config, error) {
 		if src == "fixture" && c.IsProduction() {
 			errs = append(errs, errors.New("LEAD_SOURCES: fixture is not allowed in production"))
 		}
+	}
+	if c.IsProduction() && (c.SepayWebhookSecret == "" || c.SepayBankCode == "" || c.SepayAccountNo == "" || c.SepayAccountName == "") {
+		errs = append(errs, errors.New("SEPAY_WEBHOOK_SECRET, SEPAY_BANK_CODE, SEPAY_ACCOUNT_NO, SEPAY_ACCOUNT_NAME are required in production"))
+	}
+	if u, perr := url.Parse(c.ShopURL); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" {
+		errs = append(errs, errors.New("SHOP_URL must be an http(s) origin, e.g. https://shop.example.com"))
 	}
 	if c.IsProduction() && c.SMTPHost == "" {
 		errs = append(errs, errors.New("SMTP_HOST is required in production (dev mailbox only in development)"))

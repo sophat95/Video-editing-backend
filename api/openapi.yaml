@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: Creative Agency OS API
-  version: 0.3.0
+  version: 0.4.0
   description: |
-    API cho bản web của Creative Agency OS. Đợt 1-2: health + xác thực CEO. Đợt 3: dự án + 6 Gate (Skill chạy bằng handler giả).
+    API cho bản web của Creative Agency OS. Đợt 1-2: health + xác thực CEO. Đợt 3: dự án + 6 Gate (Skill 02-06 chạy bằng handler giả). Đợt 4: Skill 01 - quét lead và Gate 1.
 
     **Cách xác thực trong Swagger**
     1. `POST /api/v1/auth/login` với email + mật khẩu → nhận `mfa_token` (tài khoản đã bật 2FA).
@@ -25,12 +25,19 @@ info:
     - Gate 1-3: `select_option`, `request_changes`, `cancel`
     - Gate 4 và 6: `approve`, `request_changes`, `cancel`
     - Gate 5: `approve`, `cancel` (CEO xác nhận đã xong bản Master)
+
+    **Lead và Gate 1 (Đợt 4)**
+    Gate 1 gắn với một lần quét (`/scans`), không gắn với dự án. `POST /scans` xếp lần quét, worker lấy job từ các
+    nguồn, lọc ($50/video, $25/giờ, `[For Hire]`, trùng, sai ngách), chấm điểm và trình tối đa 5 kèo.
+    `POST /scans/{id}/decision` với `select_option` tạo dự án ở `g2` (Chờ Gate 2) và xếp Skill 02;
+    `cancel` bỏ qua lần quét. Job Upwork chỉ vào hệ thống qua `POST /leads/upwork` (CEO dán tay).
 servers:
   - url: /
 tags:
   - name: health
   - name: auth
   - name: projects
+  - name: leads
 paths:
   /api/v1/health:
     get:
@@ -477,8 +484,155 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MFASetupRequired' }
         '404': { $ref: '#/components/responses/ProjectNotFound' }
+  /api/v1/leads/upwork:
+    post:
+      tags: [leads]
+      summary: CEO dán job Upwork vào hộp chờ (BR-04)
+      description: Job chờ lần quét tới và đi qua cùng bộ lọc, chấm điểm như job lấy từ nguồn (D4-05). Không ghi ngân sách thì đọc từ mô tả; vẫn không có thì giữ, trừ điểm (E3).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpworkInput' }
+      responses:
+        '201':
+          description: Đã vào hộp chờ (status = inbox)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Lead' }
+        '400':
+          description: INVALID_LEAD (link không phải https://www.upwork.com/..., thiếu tiêu đề, số âm...)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/MFASetupRequired' }
+        '409':
+          description: LEAD_DUPLICATE (job này đã có)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/leads/inbox:
+    get:
+      tags: [leads]
+      summary: Job Upwork đã dán, chờ lần quét tới
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Lead' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/scans:
+    get:
+      tags: [leads]
+      summary: 50 lần quét gần nhất (không kèm báo cáo)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Scan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [leads]
+      summary: Quét ngay
+      description: Xếp một lần quét cho worker. Lịch tự động dùng LEAD_SCAN_CRON. Mỗi lúc chỉ một lần quét chờ hoặc đang chạy.
+      security: [{ bearer: [] }]
+      responses:
+        '202':
+          description: Đã xếp (status = queued)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Scan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: SCAN_IN_PROGRESS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/scans/{id}:
+    get:
+      tags: [leads]
+      summary: Lần quét và báo cáo Gate 1
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ScanID'
+      responses:
+        '200':
+          description: OK (report có khi status = presented)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Scan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: SCAN_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+  /api/v1/scans/{id}/decision:
+    post:
+      tags: [leads]
+      summary: Quyết định Gate 1 (cần phiên mới)
+      description: |
+        `select_option` + `option_index` (0 = kèo 1) tạo dự án ở `g2`, ghi báo cáo + quyết định Gate 1 vào lịch sử dự án và xếp Skill 02 (D4-06).
+        `cancel` bỏ qua lần quét; các kèo đã trình không xuất hiện lại (BR-06).
+      security: [{ bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ScanID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [select_option, cancel] }
+                option_index: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Đã quyết định; project_id có khi chọn kèo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Scan' }
+        '400':
+          description: INVALID_DECISION (hành động khác select_option/cancel), OPTION_REQUIRED (số kèo không có trong bảng, E7)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: SCAN_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '409':
+          description: GATE_NOT_OPEN (lần quét chưa xong), GATE_ALREADY_DECIDED, LEAD_CLOSED (job đã đóng, E6)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
 components:
   parameters:
+    ScanID:
+      name: id
+      in: path
+      required: true
+      description: UUID lần quét (không phải UUID → 404 SCAN_NOT_FOUND)
+      schema: { type: string, format: uuid }
     ProjectID:
       name: id
       in: path
@@ -759,3 +913,98 @@ components:
             ratio: { type: string, maxLength: 40 }
             resolution: { type: string, maxLength: 40 }
             language: { type: string, maxLength: 40 }
+    UpworkInput:
+      type: object
+      required: [url, title]
+      properties:
+        url: { type: string, maxLength: 500, example: 'https://www.upwork.com/jobs/~01abc123def456' }
+        title: { type: string, maxLength: 300 }
+        description: { type: string, maxLength: 20000 }
+        client: { type: string, maxLength: 120 }
+        budget: { type: number, minimum: 0, nullable: true }
+        budget_type: { type: string, enum: [video, hour, fixed] }
+        client_spend_usd: { type: number, minimum: 0, nullable: true }
+        client_rating: { type: number, minimum: 0, maximum: 5, nullable: true }
+        deadline: { type: string, format: date }
+    Lead:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        source: { type: string, enum: [reddit, freelancer, upwork] }
+        source_label: { type: string }
+        external_id: { type: string }
+        url: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        client: { type: string, nullable: true }
+        budget: { type: number, nullable: true }
+        budget_type: { type: string, nullable: true, enum: [video, hour, fixed] }
+        budget_label: { type: string, example: '$900 / video' }
+        niche: { type: string, nullable: true }
+        score: { type: integer, nullable: true }
+        credibility: { type: string, nullable: true }
+        suspicious: { type: string, nullable: true, description: 'Câu ra lệnh cho AI tìm thấy trong job (E1)' }
+        status: { type: string, enum: [inbox, new, rejected, presented, selected] }
+        reject_reason: { type: string, nullable: true, enum: [for_hire, duplicate, below_threshold, wrong_niche, not_top] }
+        rank: { type: integer, nullable: true }
+        project_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+    Scan:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        trigger: { type: string, enum: [schedule, manual] }
+        status: { type: string, enum: [queued, running, presented, failed] }
+        error: { type: string, nullable: true }
+        decision: { type: string, nullable: true, enum: [select_option, cancel] }
+        option_index: { type: integer, nullable: true }
+        project_id: { type: string, format: uuid, nullable: true }
+        decided_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        presented_count: { type: integer }
+        report: { $ref: '#/components/schemas/ScanReport' }
+    ScanReport:
+      description: Cùng khung với ReportPayload (question, sections, option_count) + dữ liệu có cấu trúc cho màn Gate 1.
+      allOf:
+        - $ref: '#/components/schemas/ReportPayload'
+        - type: object
+          properties:
+            leads:
+              type: array
+              items:
+                type: object
+                properties:
+                  rank: { type: integer }
+                  source: { type: string }
+                  source_label: { type: string }
+                  external_id: { type: string }
+                  url: { type: string }
+                  title: { type: string }
+                  client: { type: string }
+                  niche: { type: string }
+                  budget: { type: number, nullable: true }
+                  budget_type: { type: string }
+                  budget_label: { type: string }
+                  score: { type: integer }
+                  credibility: { type: string }
+                  summary: { type: string }
+                  suspicious: { type: string }
+                  reason: { type: string, description: 'Cách tính điểm' }
+                  deadline: { type: string }
+            rejected:
+              type: object
+              description: Số job đã loại theo lý do (below_threshold, duplicate, wrong_niche, for_hire, not_top)
+              additionalProperties: { type: integer }
+            sources:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  label: { type: string }
+                  ok: { type: boolean }
+                  count: { type: integer }
+                  error: { type: string }
+            scorer: { type: string, description: 'rule (chấm theo luật) hoặc tên model AI' }

@@ -13,6 +13,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/api"
 	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/health"
+	"github.com/sophat95/Video-editing-backend/internal/lead"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	mw "github.com/sophat95/Video-editing-backend/internal/platform/middleware"
 	"github.com/sophat95/Video-editing-backend/internal/project"
@@ -25,11 +26,22 @@ type Deps struct {
 	DB    *pgxpool.Pool
 	Redis *redis.Client
 	S3    *storage.Client
+	// LeadSources overrides the sources built from Cfg (tests).
+	LeadSources []lead.Source
 }
 
 func NewAuthService(d Deps) *auth.Service {
 	return &auth.Service{Repo: auth.Repo{DB: d.DB}, Redis: d.Redis, Log: d.Log, EncKey: d.Cfg.TOTPEncKey, RefreshTTL: d.Cfg.RefreshExpires,
 		Signer: auth.Signer{Secret: d.Cfg.JWTSecret, Issuer: d.Cfg.AppURL, TTL: d.Cfg.JWTExpiresIn}}
+}
+
+// NewLeadService is shared by the API (paste, "Quét ngay", Gate 1 decision) and the worker (scans).
+func NewLeadService(d Deps) *lead.Service {
+	src := d.LeadSources
+	if src == nil {
+		src = lead.SourcesFromConfig(d.Cfg)
+	}
+	return &lead.Service{DB: d.DB, Sources: src, Scorer: lead.RuleScorer{}, Log: d.Log}
 }
 
 func Router(d Deps) *gin.Engine {
@@ -50,6 +62,7 @@ func Router(d Deps) *gin.Engine {
 
 	ceo := v1.Group("", ah.RequireAuth(), auth.RequireMFA())
 	project.Handler{Svc: &project.Service{DB: d.DB}}.Routes(ceo, ah.RequireFresh())
+	lead.Handler{Svc: NewLeadService(d)}.Routes(ceo, ah.RequireFresh())
 	if d.Cfg.SwaggerEnabled {
 		r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.OpenAPI) })
 		r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", api.SwaggerHTML) })

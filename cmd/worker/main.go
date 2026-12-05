@@ -1,5 +1,6 @@
-// Command worker runs background jobs: Skill jobs from the outbox table (fake Skills in wave 3) and a heartbeat;
-// lead scans, AI calls and payment reconciliation are added in later waves (architecture §11).
+// Command worker runs background jobs: Skill jobs from the outbox table (fake Skills for 02-06), lead scans
+// (Skill 01, wave 4) on LEAD_SCAN_CRON or "Quét ngay", and a heartbeat. AI calls and payment reconciliation
+// are added in later waves (architecture §11).
 package main
 
 import (
@@ -10,7 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/robfig/cron/v3"
+
 	"github.com/sophat95/Video-editing-backend/internal/jobs"
+	"github.com/sophat95/Video-editing-backend/internal/lead"
 	"github.com/sophat95/Video-editing-backend/internal/platform/cache"
 	"github.com/sophat95/Video-editing-backend/internal/platform/config"
 	"github.com/sophat95/Video-editing-backend/internal/platform/db"
@@ -45,6 +49,24 @@ func main() {
 	defer rdb.Close()
 	log.Info("worker started")
 	runner := jobs.Runner{DB: pool, Log: log}
+	leads := &lead.Service{DB: pool, Sources: lead.SourcesFromConfig(cfg), Scorer: lead.RuleScorer{}, Log: log}
+	if err := leads.RecoverStale(ctx); err != nil {
+		log.Error("lead recover", "error", err)
+	}
+	if cfg.LeadScanCron != "" {
+		sched := cron.New()
+		if _, err := sched.AddFunc(cfg.LeadScanCron, func() {
+			if _, err := leads.QueueScan(ctx, "schedule"); err != nil {
+				log.Warn("scheduled scan not queued", "error", err)
+			}
+		}); err != nil {
+			log.Error("LEAD_SCAN_CRON", "error", err)
+			os.Exit(1)
+		}
+		sched.Start()
+		defer sched.Stop()
+		log.Info("lead scan scheduled", "cron", cfg.LeadScanCron)
+	}
 	poll := time.NewTicker(pollEvery)
 	defer poll.Stop()
 	beat := time.NewTicker(heartbeatEvery)
@@ -60,6 +82,9 @@ func main() {
 		case <-poll.C:
 			if n, err := runner.Drain(ctx); err != nil {
 				log.Error("jobs", "error", err, "processed", n)
+			}
+			if _, err := leads.RunNext(ctx); err != nil {
+				log.Error("lead scan", "error", err)
 			}
 		}
 	}

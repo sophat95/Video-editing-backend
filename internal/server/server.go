@@ -13,6 +13,7 @@ import (
 	"github.com/sophat95/Video-editing-backend/api"
 	"github.com/sophat95/Video-editing-backend/internal/agent"
 	"github.com/sophat95/Video-editing-backend/internal/ai"
+	"github.com/sophat95/Video-editing-backend/internal/assets"
 	"github.com/sophat95/Video-editing-backend/internal/auth"
 	"github.com/sophat95/Video-editing-backend/internal/catalog"
 	"github.com/sophat95/Video-editing-backend/internal/customer"
@@ -91,6 +92,15 @@ func NewAgentService(d Deps) *agent.Service {
 		svc.Store = d.S3
 	}
 	return svc
+}
+
+// NewFigmaRunner is the worker's Skill 04 Figma step; without FIGMA_TOKEN every UI Motion job gets E8.
+func NewFigmaRunner(d Deps) assets.FigmaRunner {
+	r := assets.FigmaRunner{DB: d.DB, Log: d.Log}
+	if d.Cfg.FigmaToken != "" {
+		r.Fig = assets.Figma{Token: d.Cfg.FigmaToken}
+	}
+	return r
 }
 
 // NewAIRunner is the worker's Skill 03 AI step: OpenAI with the server key, or the fake clients without one.

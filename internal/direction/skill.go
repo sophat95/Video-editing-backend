@@ -198,9 +198,11 @@ func buildReport(in skills.Input, an Analysis, ai AIResult, picks []Pick, device
 	opts := make([]skills.Option, 0, 2)
 	for _, d := range dirs {
 		opts = append(opts, skills.Option{Title: d.Title, Lines: []string{"Ý tưởng: " + d.Idea, "Bài học: " + d.Lesson, "Nhịp cắt: " + d.Pace,
-			"Font: " + d.Fonts, "Màu / LUT: " + d.Color, "Bộ phần mềm: " + d.Software, "Luồng: " + FlowLabels[d.Flow]}})
+			"Font: " + d.Fonts, "Màu / LUT: " + d.Color, "Bộ phần mềm: " + d.Software, fmt.Sprintf("Nhạc: %d BPM · mood %s", d.BPM, d.Mood),
+			"Luồng: " + FlowLabels[d.Flow]}})
 	}
 	sec = append(sec, skills.Section{Type: "options", Title: "2 hướng đạo diễn", Options: opts})
 	rep.Sections = sec
+	rep.Data, _ = json.Marshal(map[string]any{"directions": dirs}) // read by Skill 04 after the CEO picks one
 	return skills.Decorate(rep, in)
 }

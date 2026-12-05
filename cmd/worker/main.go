@@ -53,7 +53,7 @@ func main() {
 	log.Info("worker started")
 	s3c := storage.New(storage.Options{Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicURL, Region: cfg.S3Region,
 		AccessKey: cfg.S3AccessKey, SecretKey: cfg.S3SecretKey, Bucket: cfg.S3Bucket, ForcePathStyle: cfg.S3ForcePath, PresignTTL: cfg.S3PresignTTL})
-	runner := jobs.Runner{DB: pool, Log: log, DBSkills: jobs.DBSkills(cfg.Skill03Source, cfg.VisionMaxFrames)}
+	runner := jobs.Runner{DB: pool, Log: log, DBSkills: jobs.DBSkills(cfg.AgentSource, cfg.VisionMaxFrames)}
 	aiStep := server.NewAIRunner(server.Deps{Cfg: cfg, Log: log, DB: pool}, s3c)
 	if err := aiStep.Recover(ctx); err != nil {
 		log.Error("skill_03 ai recover", "error", err)
@@ -61,7 +61,14 @@ func main() {
 	if aiStep.Simulated {
 		log.Warn("OPENAI_API_KEY empty: Skill 03 transcription and vision are simulated")
 	}
-	log.Info("skill_03 source", "mode", cfg.Skill03Source)
+	log.Info("agent skills source (03-04)", "mode", cfg.AgentSource)
+	figStep := server.NewFigmaRunner(server.Deps{Cfg: cfg, Log: log, DB: pool})
+	if err := figStep.Recover(ctx); err != nil {
+		log.Error("skill_04 figma recover", "error", err)
+	}
+	if figStep.Fig == nil {
+		log.Warn("FIGMA_TOKEN empty: Skill 04 cannot export Figma frames (E8 on Gate 4)")
+	}
 	var sender mail.Sender = mail.LogSender{Log: log}
 	if cfg.SMTPHost != "" {
 		sender = mail.SMTPSender{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.MailFrom}
@@ -120,6 +127,9 @@ func main() {
 		case <-poll.C:
 			if _, err := aiStep.Drain(ctx); err != nil {
 				log.Error("skill_03 ai step", "error", err)
+			}
+			if _, err := figStep.Drain(ctx); err != nil {
+				log.Error("skill_04 figma step", "error", err)
 			}
 			if n, err := runner.Drain(ctx); err != nil {
 				log.Error("jobs", "error", err, "processed", n)

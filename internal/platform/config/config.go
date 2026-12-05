@@ -71,7 +71,8 @@ type Config struct {
 	OpenAIVision     string
 	OpenAILanguage   string
 	VisionMaxFrames  int
-	Skill03Source    string // agent | auto
+	AgentSource      string // agent | auto: Skills 03-06 wait for the editing PC, or simulate when none is paired (dev)
+	FigmaToken       string // Skill 04 frame export (UI Motion only); stays on the server like the OpenAI key
 }
 
 func list(key, def string) []string {
@@ -146,7 +147,8 @@ func Load() (Config, error) {
 		OpenAIVision:         env("OPENAI_VISION_MODEL", "gpt-4o"),
 		OpenAILanguage:       os.Getenv("OPENAI_LANGUAGE"),
 	}
-	c.Skill03Source = env("SKILL03_SOURCE", map[bool]string{true: "agent", false: "auto"}[c.IsProduction()])
+	c.AgentSource = env("AGENT_SOURCE", env("SKILL03_SOURCE", map[bool]string{true: "agent", false: "auto"}[c.IsProduction()]))
+	c.FigmaToken = os.Getenv("FIGMA_TOKEN")
 	defSources := "fixture"
 	if c.IsProduction() {
 		defSources = "freelancer,reddit"
@@ -178,8 +180,8 @@ func Load() (Config, error) {
 	if c.VisionMaxFrames, err = strconv.Atoi(env("VISION_MAX_FRAMES", "9")); err != nil || c.VisionMaxFrames < 1 || c.VisionMaxFrames > 30 {
 		return c, errors.New("VISION_MAX_FRAMES must be 1-30 (QT-04 Q-03)")
 	}
-	if c.Skill03Source != "agent" && c.Skill03Source != "auto" {
-		return c, errors.New("SKILL03_SOURCE must be agent or auto")
+	if c.AgentSource != "agent" && c.AgentSource != "auto" {
+		return c, errors.New("AGENT_SOURCE must be agent or auto")
 	}
 	if c.DownloadTTL, err = duration("DOWNLOAD_LINK_TTL", "24h"); err != nil {
 		return c, err
